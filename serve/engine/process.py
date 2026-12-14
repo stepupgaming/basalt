@@ -434,6 +434,7 @@ class ProcessEngine:
                                   text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
             with self.slot_cv:
                 self.proc = proc
+                self.variant_now = 0                    # a new process starts on the pack's own weights
         except OSError as e:                            # missing or not executable: nothing started, so this is a start error
             loading.set()                               # the narrator stops and the log handle goes back
             if log and self.log not in (None, subprocess.DEVNULL):
@@ -875,6 +876,36 @@ class ProcessEngine:
         """Resize the expert cache to leave `reserve_mib` free (None: the starting reserve); returns the engine's
         figures. Caller holds the service FIFO. ValueError carries the engine's refusal."""
         return self._vram_command("VRAM" + ("" if reserve_mib is None else f" {int(reserve_mib)}"), timeout)
+
+    def variant(self, which: int, timeout: float = 120.0) -> int:
+        """PROBE variant N: switch the weights to variant N (0: the pack's own; BASALT_VARIANT_DIR's merged copies: 1).
+        Caller holds the service FIFO and no request runs. Returns the variant now in place; ValueError carries the
+        engine's refusal."""
+        if not self.alive():
+            raise EngineDied("the engine is not running")
+        try:
+            self._send(f"PROBE variant {int(which)}")
+        except EngineDied:
+            self._retire("the variant command failed")
+            raise
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
+            except queue.Empty:
+                self._retire("the variant command timed out")
+                raise EngineDied("the engine did not answer the variant command") from None
+            if line is None:
+                raise EngineDied("the engine ended")
+            line = line.strip()
+            if line.startswith("ERR"):
+                raise ValueError(line[4:].strip() or "the engine refused the variant command")
+            if line.startswith("PROBE end variant="):
+                self.variant_now = int(line.split("=", 1)[1])
+                return self.variant_now
+            if time.monotonic() > deadline:
+                self._retire("the variant command timed out")
+                raise EngineDied("the engine did not answer the variant command")
 
     def can_sleep(self) -> bool:
         return suspend.available()

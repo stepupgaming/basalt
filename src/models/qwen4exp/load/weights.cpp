@@ -2,6 +2,9 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
+#include "variant.hpp"
+#include "basalt/core/variant_hook.hpp"
+#include <cstdlib>
 #include "basalt/core/loader.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include <cuda_runtime.h>
@@ -182,6 +185,23 @@ int weights(Context& context) {
             return 1;
         }
         basalt::log::info("basalt generate", "dense_i8: %.0f MiB of int8 projections", (double) bytes / 1048576.0);
+        // BASALT_VARIANT_DIR: a merged LoRA's copies of these projections, switched per request (variant.hpp)
+        // It may name one folder per pack (';' between them): the one whose merge.json "pack" is this pack is used, and
+        // with none the variant is off for this pack, never another pack's weights.
+        if (const char* vd = std::getenv("BASALT_VARIANT_DIR"); vd != nullptr && *vd != 0) {
+            std::string why;
+            const std::string dir = variant::pick_dir(vd, context.model_file->path(), why);
+            if (dir.empty()) {
+                basalt::log::info("basalt generate", "variant off for this pack: %s", why.c_str());
+                basalt::core::variant_hook().off = "the weights variant is off for this pack: " + why;
+            } else if (multi_gpu) {
+                basalt::log::error("basalt generate", "BASALT_VARIANT_DIR runs on one card only");
+                return 1;
+            } else if (!variant::prepare(dir, dense_i8, *context.model_file, wt, (uint8_t*) block, bytes, 0, i8_hi, true, err)) {
+                basalt::log::error("basalt generate", "%s", err.c_str());
+                return 1;
+            }
+        }
     }
 
     // The fused hyper-connection read needs the layout where R lags by one pending write; the per-stage measurement

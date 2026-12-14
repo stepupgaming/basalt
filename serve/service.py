@@ -592,6 +592,36 @@ class Service:
                 self.vram_worker.start()
             return {"status": "pending", "reserve_mib": self.vram_queued["reserve_mib"], "replaced": replaced}
 
+    def reply_name(self) -> str:
+        """The model name this request's reply carries: the name it asked for when that is a weights variant
+        (BASALT_VARIANTS), otherwise the served name."""
+        return getattr(self.request_ctx, "model", None) or self.model
+
+    def variant_now(self) -> int:
+        """The weights variant the engine runs now: 0 unless switched (a new process starts at 0)."""
+        return getattr(self.engine, "variant_now", 0) if self.loaded() else 0
+
+    def set_variant(self, which: int, wait: float = 60.0) -> None:
+        """Switch the loaded engine's weights to variant `which` between requests (the router has drained them)."""
+        if not self.loaded() or self.variant_now() == which:
+            return
+        if not hasattr(self.engine, "variant"):
+            raise ValueError("this engine cannot switch weights")
+        if not self.fifo.acquire(timeout=wait):
+            raise ValueError("the model stayed busy; the weights switch did not happen")
+        ctl = getattr(self.engine, "ctl", None) if getattr(self.engine, "batch", 0) else None
+        if ctl is not None and not ctl.acquire(timeout=wait):
+            self.fifo.release()
+            raise ValueError("the model stayed busy; the weights switch did not happen")
+        try:
+            t = time.time()
+            got = self.engine.variant(which)
+            print(f"[server] weights: variant {got} in place in {(time.time() - t) * 1000:.0f} ms", flush=True)
+        finally:
+            if ctl is not None:
+                ctl.release()
+            self.fifo.release()
+
     def _apply_vram(self, wait: float) -> dict | None:
         """Apply the queued resize if the turn and the control lines come free within `wait` seconds and no request
         runs; None otherwise. ValueError carries the engine's refusal."""

@@ -1,4 +1,5 @@
 // src/program/serve/session_engine.cpp - the shared server over a model's ModelSession: one token per window.
+#include "basalt/core/variant_hook.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "session_engine.hpp"
 
@@ -199,6 +200,36 @@ public:
     bool slot_ready(int b) override { return (size_t) b >= pool_ready_.size() || pool_ready_[(size_t) b]; }
     basalt::model::ModelSession& slot_session(int b) override { return *sessions_[(size_t) b]; }
     void probe_command(const std::string& line, std::string& e) override {
+        // PROBE variant N: the weights switch (basalt/core/variant_hook.hpp). Every slot is idle (the caller refuses
+        // the command while any decodes); every conversation kept from the other weights is dropped, as after
+        // PROBE adapt, since its K/V would not match the new ones.
+        if (line.rfind("PROBE variant", 0) == 0) {
+            const basalt::core::VariantHook& h = basalt::core::variant_hook();
+            if (h.select == nullptr) {
+                e = h.off.empty() ? "PROBE variant: this engine was started without BASALT_VARIANT_DIR" : "PROBE variant: " + h.off;
+                return;
+            }
+            if (disk.enabled()) { e = "PROBE variant: not with a disk tier (its conversations came from one set of weights)"; return; }
+            const int want = line.size() > 14 ? std::atoi(line.c_str() + 14) : -1;
+            if (line.size() > 14 && want != h.current()) {
+                shed_park_pool();
+                ckd_finish();
+                live.clear();
+                live_imgs.clear();
+                live_ok = false;
+                checks.clear();
+                for (int b = 0; b < (int) bs.size(); ++b) {
+                    bs[(size_t) b].cached = false;
+                    bs[(size_t) b].partial = false;
+                    drop_slot(b);
+                }
+                (void) conversations->take_reuse(&session());
+                while (conversations->size() > 0) (void) conversations->take(0);
+                if (!h.select(want, e)) return;
+            }
+            std::printf("PROBE end variant=%d\n", h.current());
+            return;
+        }
         basalt::program::ProbeEnv env;
         if (const basalt::model::Result r = session().probe_env(env); !r.ok()) { e = "PROBE: " + r.message; return; }
         if (line.rfind("PROBE set ", 0) == 0) {   // PROBE set workers=K: a live value for the next requests
