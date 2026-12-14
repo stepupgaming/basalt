@@ -17,6 +17,24 @@ A LoRA on attention, linear attention and the shared expert only changes two sma
 (int8 codes + FP32 row scales, 1.3 GiB) and `dense` (BF16, where `ssm_alpha` / `ssm_beta` live). The routed experts,
 which are most of the 34 GB, are untouched. LoRAs that target routed experts (`mlp.experts.*`) do not work with this.
 
+## Using your own LoRA
+
+1. **Check it fits.** It must be a PEFT LoRA (`adapter_config.json` + `adapter_model.safetensors`) trained on
+   `Qwen/Qwen4-35B-A3B`. Every entry in `target_modules` must be one of: `q_proj`, `k_proj`, `v_proj`, `o_proj`
+   (full attention), `in_proj_qkv`, `in_proj_z`, `in_proj_a`, `in_proj_b`, `out_proj` (linear attention), or the
+   shared expert's `gate_proj` / `up_proj` / `down_proj`. LoRAs on the routed experts (`mlp.experts.*`) or on another
+   base model won't merge (the script stops on an unknown module). rsLoRA (`use_rslora`) is handled.
+2. **Build this branch** as the main README says for your platform (Windows: MSVC 19.44 / toolset 14.44; 14.50 and
+   14.29 failed for us).
+3. **Merge** with the three commands above, using your LoRA's folder. Run `--check` first.
+4. **Pick a model name** for it and serve: `BASALT_VARIANT_DIR=<your lora>\basalt`, `BASALT_VARIANTS=<your-name>=1`.
+   Clients that send `"model": "<your-name>"` get the LoRA; everything else gets the normal model.
+5. **Check it worked:** the engine log shows `variant <dir>: ... kept twice in RAM` at load, `variant 1 in place in ...`
+   on the first LoRA request, and `variant check: block 0 bytes differ ...` (must be 0). Answers should clearly differ
+   between the two names. Use the LoRA card's recommended temperature.
+
+One LoRA per process for now.
+
 ## Merging (tools/lora)
 
 ```
