@@ -283,6 +283,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             with self.slot_cv:
                 self.wlock = threading.Lock()            # serializes stdin writes
                 self.proc = proc
+                self.variant_now = 0                    # a new process starts on the pack's own weights
         except OSError as e:                            # missing or not executable: nothing started, so this is a start error
             loading.set()                               # the narrator stops and the log handle goes back
             if log and self.log not in (None, subprocess.DEVNULL):

@@ -148,6 +148,43 @@ class ServiceLoad:
             except (ValueError, EngineDied) as e:
                 print(f"[server] warning: VRAM reserve of {self.vram_reserve} MiB not applied ({e})", flush=True)
 
+    def reply_name(self) -> str:
+        """The model name this request's reply carries: the name it asked for when that is a weights variant
+        (BASALT_VARIANTS), otherwise the served name."""
+        return getattr(self.request_ctx, "model", None) or self.model
+
+    def variant_now(self) -> int:
+        """The weights variant the engine runs now: 0 unless switched (a new process starts at 0)."""
+        return getattr(self.engine, "variant_now", 0) if self.loaded() else 0
+
+    def set_variant(self, which: int, wait: float = 60.0) -> None:
+        """Switch the engine's weights to variant `which` between requests (the router holds this model's requests
+        back and none runs). An engine that has ended is started first; it starts on the pack's own weights."""
+        if not self.loaded():
+            if not which:
+                return
+            self.load()
+        if self.variant_now() == which:
+            return
+        if not hasattr(self.engine, "variant"):
+            raise ValueError("this engine cannot switch weights")
+        if not self.fifo.acquire(timeout=wait):
+            raise ValueError("the model stayed busy; the weights switch did not happen")
+        ctl = getattr(self.engine, "ctl", None) if getattr(self.engine, "batch", 0) else None
+        if ctl is not None and not ctl.acquire(timeout=wait):
+            self.fifo.release()
+            raise ValueError("the model stayed busy; the weights switch did not happen")
+        try:
+            t = time.time()
+            got = self.engine.variant(which)
+            print(f"[server] weights: variant {got} in place in {(time.time() - t) * 1000:.0f} ms", flush=True)
+        finally:
+            if ctl is not None:
+                ctl.release()
+            self.fifo.release()
+        if got != which:
+            raise ValueError(f"the engine runs variant {got}, not {which}")
+
     def vram(self, reserve_mib: int | None) -> dict:
         """POST /v1/vram: keep `reserve_mib` of VRAM free (None: the starting reserve). Applied now when no request
         runs; otherwise queued ({"status": "pending"}), replacing an earlier queued one, and applied when the running

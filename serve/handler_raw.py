@@ -151,7 +151,7 @@ class RawRoutes:
 
         def chunk(text_piece, finish=None):
             return {"id": self.live.id, "object": "text_completion.chunk", "created": int(time.time()),
-                    "model": self.svc.model,
+                    "model": self.svc.reply_name(),
                     "choices": [{"index": 0, "text": text_piece or "", "finish_reason": finish}]}
 
         if not stream:
@@ -165,7 +165,7 @@ class RawRoutes:
             stop_hit = d.get("stop_sequence")
             body_text = prompt + full + suffix if echo and suffix else (prompt + full if echo else full)
             out = {"id": self.live.id, "object": "text_completion", "created": int(time.time()),
-                   "model": self.svc.model,
+                   "model": self.svc.reply_name(),
                    "choices": [{"index": 0, "text": body_text, "finish_reason": finish_reason(d["finish"]),
                                 "stop_reason": stop_hit}],
                    "usage": {"prompt_tokens": d["prompt_tokens"], "completion_tokens": d["completion_tokens"],

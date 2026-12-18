@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import os
 import threading
 import time
 
@@ -40,6 +41,17 @@ from serve.util.console import tagged
 WAITING, GRANTED, FAILED, LEFT = "waiting", "granted", "failed", "left"
 PARK_BUSY_WAIT_S = 3.0      # a model's last request may still be closing its books when its turn ends
 GUARD_BEAT_S = 2.0          # how often the RAM floor is checked while models are parked
+
+
+def variant_names() -> dict[str, int]:
+    """BASALT_VARIANTS="name=1,...": model names that run a loaded model on a weights variant (BASALT_VARIANT_DIR's
+    merged copies), switched between requests. A request naming none of them runs on the pack's own weights (0)."""
+    out = {}
+    for part in os.environ.get("BASALT_VARIANTS", "").split(","):
+        name, _, n = part.strip().partition("=")
+        if name and n.strip().isdigit():
+            out[name] = int(n)
+    return out
 
 
 POOL_SESSION_LIMIT = 1024
@@ -69,10 +81,12 @@ def gib(mib: int) -> str:
 
 class Turn:
     """A request's place: waiting in the queue, then granted until it leaves. A preload holds nothing once granted."""
-    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "session", "prefix")
+    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "session", "prefix", "variant")
 
-    def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = ""):
+    def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = "",
+                 variant: int | None = 0):
         self.svc, self.holds, self.state, self.error, self.at = svc, holds, WAITING, None, time.time()
+        self.variant = variant                          # the weights it runs on; None: whichever are in place
         self.replica, self.generation, self.session = svc, generation, session
         self.prefix = prefix[:POOL_PREFIX_CHARS]
 
@@ -125,6 +139,8 @@ class Router(RouterStatus):
         self.stopping = False
         self.worker = None
         self.live = LiveRequests()                      # the running requests, for answer now
+        self.variants = variant_names()                 # model name -> weights variant of a loaded model
+        self.switching: set = set()                     # the models whose weights are being switched
         self.peaks = Peaks()                            # each model's high-water marks since start, for /metrics
 
     def replicas_for(self, svc):
@@ -171,7 +187,7 @@ class Router(RouterStatus):
     def _held_back(self, svc) -> bool:
         """Whether turns for `svc` wait rather than go: it is not loaded, being unloaded or swapped out, or the first
         waiting request for a model not loaded, queued before any of its own, needs it gone. Caller holds the lock."""
-        if svc not in self.active or self._unloading is svc:
+        if svc not in self.active or self._unloading is svc or svc in self.switching:
             return True
         if self.swap is not None and svc in self.swap["victims"]:
             return True
@@ -244,7 +260,19 @@ class Router(RouterStatus):
             for svc in self.services:
                 if name in svc.served_names():
                     return svc
+            if name in self.variants and self.services:
+                # a loaded model on other weights (its own BASALT_VARIANT_DIR folder): the one used last, else the first
+                with self.cv:
+                    return self.current or self._front or self.services[0]
         return None
+
+    def variant_for(self, name) -> int:
+        """The weights variant a request's model name asks for: 0 unless BASALT_VARIANTS names it."""
+        return self.variants.get(name, 0) if isinstance(name, str) else 0
+
+    def _fits(self, svc, variant) -> bool:
+        """Whether a turn for `svc` on `variant` can run on the weights in place now. Caller holds the lock."""
+        return variant is None or (svc not in self.switching and variant == svc.variant_now())
 
     def shown(self):
         """The status routes show a swap target, an externally held model, the current model, or the first."""
@@ -256,9 +284,17 @@ class Router(RouterStatus):
         """What /v1/models lists: every configured model, loaded or not; while the server registers them, the ones
         not registered yet (or refused) come from the config alone."""
         if self.registry is not None:
-            return [self._row(slot.svc) if slot.state == READY else self.registry.placeholder(slot, self.created)
+            rows = [self._row(slot.svc) if slot.state == READY else self.registry.placeholder(slot, self.created)
                     for slot in list(self.registry.slots)]
-        return [self._row(svc) for svc in self.services]
+        else:
+            rows = [self._row(svc) for svc in self.services]
+        if rows and self.variants:
+            # the loaded model (else the first) on other weights, listed under its own name
+            with self.cv:
+                base = self.current or self._front
+            row = next((r for r in rows if base is not None and r.get("id") == base.model), rows[0])
+            rows.extend({**row, "id": name} for name in self.variants)
+        return rows
 
     def _row(self, svc) -> dict:
         model = svc.model_entry()
@@ -305,17 +341,17 @@ class Router(RouterStatus):
                                        "waiting": sum(t.holds for t in self.queue), "refused": dict(self.refused)}
         return out
 
-    def join(self, svc, *, generation: bool = False, session: str | None = None, prefix: str = "") -> Turn:
-        """Take a turn for a model. Select the generation replica when the turn is granted."""
+    def join(self, svc, *, generation: bool = False, session: str | None = None, prefix: str = "", variant: int = 0) -> Turn:
+        """Take a turn for a model, on weights variant `variant`. Select the generation replica when it is granted."""
         key = hashlib.blake2b(session.encode("utf-8", "surrogatepass"), digest_size=16).digest() if (
             session and svc in self.pools) else None
-        turn = Turn(svc, generation=generation, session=key, prefix=prefix)
+        turn = Turn(svc, generation=generation, session=key, prefix=prefix, variant=variant)
         with self.cv:
             if self.stopping:
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
             elif self.slept or self._sleep_control:
                 turn.state, turn.error = FAILED, GpuBusy("GPU control is held; POST /wake before using the model")
-            elif not self._held_back(svc) and not any(t.svc is svc for t in self.queue):
+            elif not self._held_back(svc) and self._fits(svc, variant) and not any(t.svc is svc for t in self.queue):
                 self._grant(turn)
             elif self.max_queue and sum(t.holds for t in self.queue) >= self.max_queue:
                 self.refused["full"] += 1
@@ -333,7 +369,7 @@ class Router(RouterStatus):
         with self.cv:
             if self.slept or self._sleep_control:
                 raise GpuBusy("GPU control is held; POST /wake before loading a model")
-            self.queue.append(Turn(svc, holds=False))
+            self.queue.append(Turn(svc, holds=False, variant=None))
             self._start_worker()
             self.cv.notify_all()
 
@@ -692,8 +728,11 @@ class Router(RouterStatus):
         return batch if isinstance(batch, int) and batch > 0 else 1
 
     def _grant_batch(self, svc) -> None:
-        """Every queued request for `svc` goes now. Caller holds the lock."""
+        """The queued requests for `svc` go now, in order, up to the first that needs the other weights (it waits for
+        the running ones to end and the switch). Caller holds the lock."""
         for turn in [t for t in self.queue if t.svc is svc]:
+            if not self._fits(svc, turn.variant):
+                break
             self.queue.remove(turn)
             self._grant(turn)
         self.cv.notify_all()
@@ -710,11 +749,19 @@ class Router(RouterStatus):
         for svc in dict.fromkeys(t.svc for t in self.queue):
             if not self._held_back(svc):
                 self._grant_batch(svc)
+        # a loaded model whose next request wants the other weights, once its running requests have ended: no reload,
+        # a switch of the weights in place
+        for svc in dict.fromkeys(t.svc for t in self.queue):
+            if self._held_back(svc) or self.busy[svc]:
+                continue
+            first = next(t for t in self.queue if t.svc is svc)
+            if not self._fits(svc, first.variant):
+                return "variant", svc, first.variant
         head = next((t.svc for t in self.queue if t.svc not in self.active), None)
         if head is None or self._unloading:
             return None
         victims = self._victims(head)
-        return None if any(self.busy[v] for v in victims) else (head, victims)
+        return None if any(self.busy[v] for v in victims) else ("swap", head, victims)
 
     def _run(self) -> None:
         while True:
@@ -726,10 +773,18 @@ class Router(RouterStatus):
                     if step is not None:
                         break
                     self.cv.wait()
-                head, victims = step
-                self.swap = {"svc": head, "from": ", ".join(v.model for v in victims) or None, "victims": victims,
-                             "phase": "unloading" if victims else "loading", "since": time.time()}
-                waiting = len(self.queue)
+                kind, head, victims = step
+                if kind == "variant":                   # `victims` is the variant wanted
+                    self.switching.add(head)
+                    self.swap = {"svc": head, "from": head.model, "victims": [], "phase": "switching weights",
+                                 "since": time.time()}
+                else:
+                    self.swap = {"svc": head, "from": ", ".join(v.model for v in victims) or None, "victims": victims,
+                                 "phase": "unloading" if victims else "loading", "since": time.time()}
+                    waiting = len(self.queue)
+            if kind == "variant":
+                self._run_switch(head, victims)
+                continue
             failure = self._swap(victims[0] if victims else None, head, waiting, victims[1:])
             with self.cv:
                 if failure is None:
@@ -742,6 +797,31 @@ class Router(RouterStatus):
                     self._fail_batch(head, load_failure(head.model, failure))
                 self.swap = None
                 self.cv.notify_all()
+
+    def _run_switch(self, svc, variant) -> None:
+        """Switch `svc` (loaded, no request running, its turns held back) to weights variant `variant`, then let its
+        waiting requests go; on a failure the requests that wanted it fail and the model stays loaded as it was."""
+        failure = self._switch_variant(svc, variant)
+        with self.cv:
+            self.switching.discard(svc)
+            if failure is None:
+                self._grant_batch(svc)
+            else:
+                for turn in [t for t in self.queue if t.svc is svc and t.variant == variant]:
+                    self.queue.remove(turn)
+                    turn.state, turn.error = FAILED, failure
+            self.swap = None
+            self.cv.notify_all()
+
+    def _switch_variant(self, svc, variant) -> Exception | None:
+        """Put weights variant `variant` in place on every replica of `svc`; the failure, or None."""
+        try:
+            for replica in self.replicas_for(svc):
+                replica.set_variant(variant)
+            return None
+        except Exception as e:  # noqa: BLE001 - the waiting requests get it; the model stays loaded
+            print(f"[server] error: weights variant {variant} for {svc.model}: {e}", flush=True)
+            return e if isinstance(e, (EngineDied, ValueError)) else EngineDied(str(e))
 
     def _swap(self, old, new, waiting: int, more=()) -> Exception | None:
         """End `old` and `more` (park them, with a cache), start `new` (wake it, when parked); the failure, or None."""
