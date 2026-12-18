@@ -1,6 +1,7 @@
 // src/program/serve/commands.cpp - scheduling and protocol command dispatch.
 #include "park_due.hpp"
 #include "state.hpp"
+#include "basalt/core/variant_hook.hpp"
 #include "sleep_order.hpp"
 #include "trace_reply.hpp"
 #include "../cli/tokens.hpp"
@@ -282,6 +283,43 @@ Flow Runtime::dispatch() {
     }
     if (line == "CACHE CLEAR") {   // between requests and windows: nothing in flight holds a parked conversation
         clear_conversation_cache();
+        return Flow::next;
+    }
+    // VARIANT N, between requests: the weights switch (basalt/core/variant_hook.hpp, BASALT_VARIANT_DIR). Every
+    // conversation kept from the other weights goes, in VRAM, RAM and on the disk tier, since its K/V would not match
+    // the new ones. Reply: VARIANT now=N, or an ERR line.
+    if (line.rfind("VARIANT", 0) == 0) {
+        const basalt::core::VariantHook& h = basalt::core::variant_hook();
+        const int want = line.size() > 8 ? std::atoi(line.c_str() + 8) : -1;
+        std::string verr;
+        if (h.select == nullptr)
+            verr = h.off.empty() ? "VARIANT: this engine was started without BASALT_VARIANT_DIR" : "VARIANT: " + h.off;
+        else if (batch_on())
+            verr = "VARIANT: not while batch slots are decoding";
+        else if (want >= 0 && want != h.current()) {
+            const BusyScope busy_scope("variant");
+            finish_park_prefault(false);
+            shed_park_pool();
+            ckd_finish();
+            for (int b = 0; b < (int) bs.size(); ++b) {
+                bs[(size_t) b].cached = false;
+                bs[(size_t) b].partial = false;
+                drop_slot(b);
+            }
+            clear_solo_book();
+            if (conversations) {
+                (void) conversations->take_reuse();
+                (void) conversations->clear();
+                (void) conversations->take_spilled();
+                conversations->segment_pool().clear();
+            }
+            (void) disk.clear();
+            report_conversations();
+            (void) h.select(want, verr);
+        }
+        if (verr.empty()) std::printf("VARIANT now=%d\n", h.current());
+        else std::printf("ERR %s\n", verr.c_str());
+        std::fflush(stdout);
         return Flow::next;
     }
     if (line == "TRACE") {   // a flight-recorder dump on request, at any time (the reader thread set the state)

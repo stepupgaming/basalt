@@ -258,6 +258,38 @@ class EngineControl:
         figures. Caller holds the service FIFO. ValueError carries the engine's refusal."""
         return self._vram_command("VRAM" + ("" if reserve_mib is None else f" {int(reserve_mib)}"), timeout)
 
+    def variant(self, which: int, timeout: float = 120.0) -> int:
+        """VARIANT N: switch the weights to variant N (0: the pack's own; 1: BASALT_VARIANT_DIR's merged copies).
+        Caller holds the service FIFO and no request runs. Returns the variant now in place; ValueError carries the
+        engine's refusal."""
+        if not self.alive():
+            raise EngineDied("the engine is not running")
+        try:
+            self._send(f"VARIANT {int(which)}")
+        except EngineDied:
+            self._retire("the VARIANT command failed")
+            raise
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
+            except queue.Empty:
+                self._retire("the VARIANT command timed out")
+                raise EngineDied("the engine did not answer the VARIANT command") from None
+            if line is _WAKE:
+                continue
+            if line is None:
+                raise EngineDied("the engine ended")
+            line = line.strip()
+            if line.startswith("ERR"):
+                raise ValueError(line[4:].strip() or "the engine refused the VARIANT command")
+            if line.startswith("VARIANT now="):
+                self.variant_now = int(line.split("=", 1)[1])
+                return self.variant_now
+            if time.monotonic() > deadline:
+                self._retire("the VARIANT command timed out")
+                raise EngineDied("the engine did not answer the VARIANT command")
+
     def can_sleep(self) -> bool:
         return suspend.available()
 
