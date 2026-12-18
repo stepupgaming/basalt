@@ -257,7 +257,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                             break
                     prefix = "".join(chunks)
             self.turn = router.join(self.svc, generation=live is not None, session=live.session if live else None,
-                                    prefix=prefix)
+                                    prefix=prefix, variant=self.__dict__.pop("variant", 0))
             if not router.wait(self.turn, 0):
                 cancel, beat = self._client_cancel(), time.monotonic()
                 while not router.wait(self.turn, router.poll_s(self.turn, TURN_POLL_S)):
@@ -772,6 +772,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     "/api/extra/generate/stream", "/api/extra/tokencount")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
+                self.variant = router.variant_for(requested)   # BASALT_VARIANTS: the same model on other weights
                 if self.svc is None and not router.multi and isinstance(requested, str) and requested.strip():
                     # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
@@ -783,7 +784,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path
-                self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
+                # the served name, never the requested one, except a weights variant's name (BASALT_VARIANTS), which the
+                # reply echoes: the request asked for that model, and the served name would hide which weights ran
+                self.svc.request_ctx.model = requested if self.variant else self.svc.model
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
                     if path == "/v1/responses":
