@@ -366,6 +366,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                                   text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
             with self.slot_cv:
                 self.proc = proc
+                self.variant_now = 0                    # a new process starts on the pack's own weights
         except OSError as e:                            # missing or not executable: nothing started, so this is a start error
             raise EngineStartError(f"the engine could not be started: {e}", log) from e
         frame_pipes(proc, sink is not None or bool(stamped))
