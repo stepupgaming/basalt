@@ -1,7 +1,7 @@
 """Merge a PEFT LoRA for Qwen4-35B-A3B into side copies of a Basalt pack's dense_i8 and dense sections.
 
 Reads the pack only. Writes <out>/dense_i8.bin and <out>/dense.bin, byte-identical to the pack's sections except the
-LoRA's targets. Serve them with BASALT_VARIANT_DIR (docs/lora-switch.md).
+LoRA's targets. Serve them with BASALT_VARIANT_DIR (docs/community/lora-switch.md).
 
   python merge_lora.py --pack PACK.basalt --lora lora-dir --out lora-dir/basalt
 Row orders (GGUF value-head order) were measured against Qwen's BF16 weights on 2026-12-13: value heads are stored
