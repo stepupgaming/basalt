@@ -94,7 +94,7 @@ def relay_auto_flags(line: str) -> bool:
 # First words of the stdout lines the server reads (or knowingly ignores); any other line is the engine talking to
 # its log, such as a device-side trap message.
 PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR",
-                  "PROMPT ", "PMATCH ", "BADM ", "BWAIT ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "TRACE ", "CACHE ", "ENC ", "VIDEO ") + CONSOLE_LINES
+                  "PROMPT ", "PMATCH ", "BADM ", "BWAIT ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "TRACE ", "CACHE ", "ENC ", "AUDIO ", "PAUSE ", "VIDEO ") + CONSOLE_LINES
 
 
 def log_unparsed(line: str, log) -> None:
@@ -149,7 +149,16 @@ def stamped_writer(log):
 # Engine ERR texts that are the request's fault (a 400); any other ERR of a request is an engine failure (a 500).
 REQUEST_ERRS = ("prompt (", "bad request:", "sampling ", "logit_bias:", "grammar:", "ppl:",
                 "a token id is outside the vocabulary", "this engine was started without --vision",
-                "the prompt cannot end in an image")
+                "the prompt cannot end in an image", "the prompt and its sounds", "this model file has no ear")
+
+
+def note_pause(stamps: dict | None, line: str) -> None:
+    """The engine's PAUSE line (how sure it is that the speaker has finished, 0 to 1) into the request's stamps."""
+    try:
+        if stamps is not None:
+            stamps["pause"] = float(line.split()[1])
+    except (IndexError, ValueError):
+        pass
 
 
 def request_err(err: str, shown: str | None = None) -> ValueError:

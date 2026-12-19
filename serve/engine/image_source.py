@@ -29,6 +29,7 @@ from serve.security import is_ip
 
 IMAGE_MAX_BYTES = 32 << 20                      # one image's bytes, from any source
 VIDEO_MAX_BYTES = 1 << 30                       # one video's bytes, from any source (a minute of 4K is 300-400 MB)
+AUDIO_MAX_BYTES = 128 << 20                     # one sound's bytes, from any source (five minutes of stereo 48 kHz is 58 MB)
 IMAGE_READ_S = 60.0                             # one source's whole read, name lookup and connect included
 USER_AGENT = "local-server"
 USAGE = "an image must be a data: URL, an http(s) URL or a local file path"
@@ -70,6 +71,7 @@ class Kind:
 
 
 IMAGE = Kind("image", "IMAGE_MAX_BYTES", USAGE)
+AUDIO = Kind("sound", "AUDIO_MAX_BYTES", "a sound must be a data: URL, an http(s) URL or a local file path")
 VIDEO = Kind("video", "VIDEO_MAX_BYTES", "a video must be a data: URL, an http(s) URL or a local file path")
 
 

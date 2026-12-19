@@ -513,6 +513,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   grammar_engine=bool(a.mock_engine or has_grammar), dialect=dialect,
                   video_max_tokens=a.video_max_tokens or dialect.video_max_tokens or VIDEO_MAX_TOKENS,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
+    svc.has_ear = bool(cfg.get("ear"))
     svc.logs = logs
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
@@ -535,7 +536,8 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                                   # with per-card counts the pool's slots are their sum, not the largest
                                   "slots": sum(cfg["max_running_cards"]) if isinstance(cfg.get("max_running_cards"), list)
                                   else (a.max_running or None),
-                                  "video": vision is not None and bool(dialect.video_pad)}.items() if v}   # reads video, known before a load
+                                  "video": vision is not None and bool(dialect.video_pad),   # reads video, known before a load
+                                  "audio": svc.audio_on()}.items() if v}
     if multi:
         svc.start_tries = SWAP_START_TRIES
     return svc

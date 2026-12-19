@@ -13,6 +13,7 @@ from serve.security import LOOPBACK_NAMES
 from serve.util.lazy import Lazy
 from serve.models import Dialect, dialect_for
 from serve.util.text import Detokenizer, control_literals
+from serve.engine.sound import Sounds
 from serve.engine.image_source import ImageSources
 from serve.engine.vision import VIDEO_MAX_TOKENS, Vision
 from serve.config import GRAMMAR_DEFAULT
@@ -211,8 +212,8 @@ class ServiceCore:
                "status": {"value": value},
                "asleep": getattr(self.engine, "asleep", False) is True,
                "meta": {"n_ctx": n_ctx},
-               "architecture": {"input_modalities": ["text", "image"] + (["video"] if self.video_on() else [])
-                                if self.vision is not None else ["text"],
+               "architecture": {"input_modalities": ["text"] + (["image"] if self.vision is not None else [])
+                                + (["video"] if self.video_on() else []) + (["audio"] if self.audio_on() else []),
                                 "output_modalities": ["text"]},
                "reasoning": self.reasoning_entry()}
         if self.kv_formats:
@@ -330,7 +331,9 @@ class ServiceCore:
         self.vram_error: str | None = None              # why the last queued one was refused by the engine
         self.vram_worker: threading.Thread | None = None
         self.stopping = threading.Event()               # set at shutdown: nothing starts the engine again
-        self.embeddings = threading.local()           # this request's image embeddings file
+        self.embeddings = threading.local()           # this request's image embeddings file (path) and sounds
+        self.sounds = Sounds(engine, self.fifo)
+        self.has_ear = False                            # the model file or --audio brings an ear (known before a load)
         self.api_key = ""                              # when set, /v1/* requires it
         self.image_sources = ImageSources()             # --image-url-host and --image-dir; remote, as is any default
         self.images_lock = threading.Lock()

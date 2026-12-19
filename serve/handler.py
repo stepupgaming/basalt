@@ -31,6 +31,7 @@ from serve.handler_body import BadBody, body_reading
 from serve.handler_chat import ChatRoutes
 from serve.handler_pages import CONTROL_BODY_MAX, page_routes
 from serve.handler_raw import RawRoutes
+from serve.handler_sound import SoundRoutes, sound_route
 from serve.api.openapi import docs_page, spec as openapi_spec
 
 
@@ -148,7 +149,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
     router = target if isinstance(target, Router) else Router([target])
     shared = router.shared                                  # the settings every model shares
 
-    class Handler(ChatRoutes, RawRoutes, page_routes(router, shared), body_reading(shared), BaseHTTPRequestHandler):
+    class Handler(ChatRoutes, RawRoutes, SoundRoutes, page_routes(router, shared), body_reading(shared), BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
         timeout = HTTP_BODY_S                               # StreamRequestHandler.setup puts it on the connection:
         # every header, body read and write carries the deadline, so no half-open client holds a thread forever
@@ -617,6 +618,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._end_request()
                 return
             try:
+                if sound_route(path):                        # the body is samples, not JSON
+                    self._audio_streams(path, router)
+                    return
                 body_limit = CONTROL_BODY_MAX if own_what is not None else None
                 req = json.loads(self._body(body_limit) or b"{}")
                 if not isinstance(req, dict):

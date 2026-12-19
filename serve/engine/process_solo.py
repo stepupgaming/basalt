@@ -6,9 +6,9 @@ import time
 
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied, EngineError
-from serve.prompt import PromptText
+from serve.prompt import AUDIO_KEY, PromptText
 from serve.engine.process_control import ProgressDeadline, _WAKE, _attach_wake
-from serve.engine.process_lines import request_err
+from serve.engine.process_lines import note_pause, request_err
 
 
 class EngineSolo:
@@ -24,7 +24,8 @@ class EngineSolo:
         its prompt, and taken back should the KV pool send it back to wait; a later pass keeps the first one."""
         self.net_read = None
         fallback = getattr(embeddings, "legacy_path", None)
-        if fallback is None:
+        sounds = (sampling or {}).get(AUDIO_KEY)
+        if fallback is None and sounds is None:
             yield from self._generate_once(ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session,
                                            stamps)
             return
@@ -35,11 +36,14 @@ class EngineSolo:
                 emitted |= token is not None
                 yield token
         except EngineError as e:
-            if emitted or str(e) != "media cache miss":
+            lost = sounds is not None and "is not in the engine" in str(e)
+            if emitted or not (lost or (fallback is not None and str(e) == "media cache miss")):
                 raise
+            if lost:
+                sounds.read_again()
             if not cancel.is_set():
-                yield from self._generate_once(ids, max_new, sampling, cancel, fallback(), session, stop_soon,
-                                               pin_session, stamps)
+                yield from self._generate_once(ids, max_new, sampling, cancel, embeddings if lost else fallback(),
+                                               session, stop_soon, pin_session, stamps)
 
     def _generate_once(self, ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session, stamps=None):
         run = self._run
@@ -155,6 +159,9 @@ class EngineSolo:
                         clock.live(f[1], f[2])
                     if cancel.is_set():
                         return
+                    yield None
+                elif line.startswith("PAUSE "):
+                    note_pause(stamps, line)
                     yield None
                 elif line.startswith("RESUME "):          # reused tokens: the first chunk starts after them
                     self._note_resume(line)
