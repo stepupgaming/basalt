@@ -39,10 +39,65 @@ Flow SessionRequest::admit_room() {
     return Flow::next;
 }
 
+// Each run of audio pads takes the next sound of `audio=`. An empty string: done, else what is wrong.
+std::string SessionRequest::prepare_sound() {
+    if (req_audio_text.empty()) return "";
+    const audio::Input* in = runtime_.o.audio;
+    const int64_t pad = runtime_.o.audio_pad_id;
+    if (in == nullptr || pad < 0) return "this model file has no ear";
+    std::istringstream names(req_audio_text);
+    std::string name;
+    for (int64_t i = 0; i < n;) {
+        if (ids[(size_t) i] != pad) { ++i; continue; }
+        int64_t run = 1;
+        while (i + run < n && ids[(size_t) (i + run)] == pad) ++run;
+        if (i + run == n) return "the prompt must end with text";
+        SoundBlock b;
+        b.at = i;
+        if (!std::getline(names, name, ',')) return "the prompt and its sounds do not match";
+        if (!in->find(name, b.sound)) return "sound " + name + " is not in the engine (send it again)";
+        if (b.sound.rows() != run)
+            return "the prompt has " + std::to_string(run) + " audio pads for a sound of " + std::to_string(b.sound.rows()) + " rows";
+        if (b.sound.settled > 0) runtime_.req_imgs.push_back({i, b.sound.key});
+        if (b.sound.tail > 0) runtime_.req_imgs.push_back({i + b.sound.settled, b.sound.tail_key});
+        req_sound_tail = b.sound.tail > 0;
+        sounds_.push_back(std::move(b));
+        i += run;
+    }
+    return std::getline(names, name, ',') ? "the prompt and its sounds do not match" : "";
+}
+
+void SessionRequest::add_sound(basalt::model::PrefillRequest& pr) {
+    sound_spans_.clear();
+    const auto add = [&](int64_t at0, const std::shared_ptr<const std::vector<uint16_t>>& rows, int count) {
+        const int64_t lo = std::max(pr.pos, at0), hi = std::min(pr.pos + pr.n_tokens, at0 + count);
+        if (lo < hi) sound_spans_.push_back({lo, rows->data() + (size_t) (lo - at0) * runtime_.o.audio->width(), (int) (hi - lo)});
+    };
+    for (const SoundBlock& b : sounds_) {
+        add(b.at, b.sound.settled_rows, b.sound.settled);
+        add(b.at + b.sound.settled, b.sound.tail_rows, b.sound.tail);
+    }
+    if (sounds_.empty()) return;
+    pr.audio = sound_spans_.data();
+    pr.n_audio = (int) sound_spans_.size();
+    pr.audio_layer = runtime_.o.audio->layer();
+    const int64_t row = sounds_.back().at + sounds_.back().sound.rows() - 1;
+    if (req_pause && runtime_.o.audio->has_pause() && row >= pr.pos && row < pr.pos + pr.n_tokens) {
+        pr.probe = &probe_;
+        pr.probe_pos = row;
+        pr.probe_layer = runtime_.o.audio->pause_layer();
+    }
+}
+
 // Each picture's (or video group's) rows from the request's embeddings file take `hdr[1]` pad tokens in the prompt;
 // models without an image-start marker may place adjacent pictures in one contiguous pad run.
 Flow SessionRequest::prepare_image() {
     if (const Flow flow = begin_quality_gate(runtime_.o.ppl_base, runtime_.o.ppl_out, max_verify_window()); flow != Flow::proceed) return flow;
+    if (const std::string wrong = prepare_sound(); !wrong.empty()) {
+        std::printf("ERR %s\n", wrong.c_str());
+        std::fflush(stdout);
+        return Flow::next;
+    }
     if (!geni) return Flow::proceed;
     std::string bad;
     if (n <= 0) bad = "empty prompt";
@@ -102,6 +157,8 @@ Flow SessionRequest::prepare_image() {
     }
     if (bad.empty() && std::fgetc(ef) != EOF) bad = manifest ? "extra media manifest records" : "the prompt and its images do not match";
     if (ef != nullptr) std::fclose(ef);
+    if (!sounds_.empty())   // the pictures' keys came after the sounds'
+        std::sort(runtime_.req_imgs.begin(), runtime_.req_imgs.end(), [](const ImgKey& a, const ImgKey& b) { return a.start < b.start; });
     if (bad.empty() && is_pad(ids[(size_t) (n - 1)])) bad = "the prompt must end with text";
     if (!bad.empty()) {
         std::printf("ERR %s\n", bad.c_str());
@@ -134,7 +191,7 @@ Flow SessionRequest::read_to(int64_t to) {
     if (at == read_from)
         for (next_block_ = 0; next_block_ < blocks_.size() && blocks_[next_block_].at < at;) ++next_block_;
     const int fw = rt_.session().prompt_fold_window();
-    if (fw > 1 && to > at && n - 1 - at <= kWindowReadMax && next_block_ >= blocks_.size() && ppl == nullptr) {
+    if (fw > 1 && to > at && n - 1 - at <= kWindowReadMax && next_block_ >= blocks_.size() && !sound_from(at) && ppl == nullptr) {
         // The slot reads the remaining text in batch windows, stopping at its turn checkpoint before the reply header.
         const bool batch = batch_first || (runtime_.slot0_solo() && runtime_.admit_slot == 0);
         if (batch && (to == n - 1 || fold_turn_prefix(at, to, turn_at, rt_.session().prompt_fold_turn_limit(),
@@ -249,6 +306,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.more = end < n - 1;
             pr.images = spans.data();
             pr.n_images = (int) spans.size();
+            add_sound(pr);
             pr.others = rt_.batch_running();
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
@@ -289,6 +347,7 @@ Flow SessionRequest::read_to(int64_t to) {
                 pr.next_tokens = ids32.data() + end;
                 pr.next_n = gs.next_n;
             }
+            add_sound(pr);
             basalt::model::PrefillYield give_way;
             pr.chunk_rows = (int) resumed_chunk;
             if (can_yield) {

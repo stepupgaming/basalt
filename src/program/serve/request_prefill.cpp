@@ -78,7 +78,8 @@ Flow Request::read_prompt() {
     media_at = -1;
     media_prefix_at = -1;
     const auto is_pad = [&](int64_t id) {
-        return id == runtime_.o.image_pad_id || (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id);
+        return id == runtime_.o.image_pad_id || (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id) ||
+               (runtime_.o.audio_pad_id >= 0 && id == runtime_.o.audio_pad_id);
     };
     if (runtime_.o.prompt_cache > 0 && !runtime_.req_imgs.empty()) {
         int64_t end = runtime_.req_imgs.back().start;
@@ -88,6 +89,9 @@ Flow Request::read_prompt() {
         // exactly where the picture's rows end: a model that reads a picture as one block of rows can stop a read only
         // at a picture's edge
         if (end > std::max(resume, root_at) && end < last) media_at = end;
+        // a live sound's last rows are read again as it goes on: the next read continues from the row before them
+        // (media_prefix_at), and nothing after them is worth a stop
+        if (req_sound_tail) media_at = turn_at = -1;
     }
     limit_parts();
     at = read_from;

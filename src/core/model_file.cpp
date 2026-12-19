@@ -556,6 +556,9 @@ void model_sources(const ModelFile& m, ModelSources& s) {
     s.dflash2 = m.range("dflash2");
     s.dmtp = m.range("dmtp");
     s.vision = m.range("vision/mmproj");
+    s.audio_ear = m.range("audio/ear");
+    s.audio_adapter = m.range("audio/adapter");
+    s.audio_pause = m.range("audio/pause");
     s.model_path = m.path();
 }
 

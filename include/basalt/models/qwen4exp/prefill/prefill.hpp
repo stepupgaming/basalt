@@ -216,6 +216,22 @@ public:
     /// embedding where non-null (an image's <|image_pad|> cells).  Null (default): every position embeds its token.
     const float* const* embd_rows = nullptr;
 
+    /// Rows of sound: HOST BF16 rows of the residual's width (hc*n_embd), which replace it after `layer` at their
+    /// absolute positions.  The spans may reach past the chunks of a run; each chunk takes its part.
+    struct ResidualRows {
+        int64_t pos = 0;
+        const uint16_t* rows = nullptr;
+        int64_t n = 0;
+    };
+    struct ResidualEdit {
+        std::vector<ResidualRows> spans;
+        int64_t layer = -1;
+        /// The residual after `probe_layer` at `probe_pos`, written to `probe` (hc*n_embd floats) when a chunk holds it.
+        std::vector<float>* probe = nullptr;
+        int64_t probe_pos = -1, probe_layer = -1;
+        bool at(int64_t l) const { return (l == layer && !spans.empty()) || (probe != nullptr && l == probe_layer); }
+    } residual_edit;
+
     /// LAYER SPLIT (multi-GPU): this prompt path runs layers [layer_begin, layer_end) (-1: to the last) on the
     /// device `init` runs on.  A stage that does not start at layer 0 reads each chunk's residual rows from the
     /// previous stage instead of embedding the tokens; a stage that does not end at the last layer copies its rows

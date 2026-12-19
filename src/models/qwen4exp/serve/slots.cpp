@@ -704,9 +704,29 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
             eng.sp.embd_rows = nullptr;
         }
     } mixed_rows_guard{*this, r, has_mixed_images};
+    // rows of sound, and the row the caller reads: every card's prompt path gets them, the one that runs the layer uses them
+    const bool edits = r.n_audio > 0 || r.probe != nullptr;
+    struct ResidualEditGuard {
+        Engine& eng;
+        bool active;
+        void set(const basalt::prefill::Prefill::ResidualEdit& ed) {
+            eng.sp.residual_edit = ed;
+            for (auto& s : eng.stages) s->sp.residual_edit = ed;
+        }
+        ~ResidualEditGuard() { if (active) set({}); }
+    } edit_guard{*this, edits};
+    if (edits) {
+        basalt::prefill::Prefill::ResidualEdit ed;
+        for (int k = 0; k < r.n_audio; ++k) ed.spans.push_back({r.audio[k].pos, r.audio[k].rows, r.audio[k].n_rows});
+        ed.layer = r.audio_layer;
+        ed.probe = r.probe;
+        ed.probe_pos = r.probe_pos;
+        ed.probe_layer = r.probe_layer;
+        edit_guard.set(ed);
+    }
     const bool own_table = vis_rope_offset(b) != 0;
     if (mtp_on) mtp.set_rope_offset(mtp.main_store(), vis_rope_offset(b));   // vis_set sets the slot store's offset
-    read_no_split_ = own_table || sp.embd_rows != nullptr;
+    read_no_split_ = own_table || sp.embd_rows != nullptr || edits;
     make_view(view, b);
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)
     // a layer split's later stages read into the slot's own state on their cards too, not their solo session
@@ -739,8 +759,8 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     read_others_ = r.others;
     // a short part (the new message of a chat that continues from a checkpoint, the assistant header) goes through the verify
     // windows, S tokens at a time: the batched path has a high fixed cost per run however few tokens it has, and lends slots it must
-    // refill after. A part with picture rows needs the batched path, and so does one read while other slots decode in batch windows.
-    const bool window = self != nullptr && !has_mixed_images && r.n_tokens <= o.short_read &&
+    // refill after. A part with rows of pictures or sound needs the batched path, and so does one read while other slots decode in batch windows.
+    const bool window = self != nullptr && !has_mixed_images && !edits && r.n_tokens <= o.short_read &&
                         read_windows_ok(r.pos, r.pos + r.n_tokens);
     if (!mrope_host.empty() && vis_slot[(size_t) b].range != 0 &&
         !vis_ensure(b, r.pos + r.n_tokens, window, e)) {

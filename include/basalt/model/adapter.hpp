@@ -168,6 +168,13 @@ struct PrefillCallbacks {
     std::function<bool()> stop;          ///< true ends the read at a chunk's end
 };
 
+/// Rows of sound inside a PrefillRequest: they replace the model's residual after PrefillRequest::audio_layer at these positions.
+struct PrefillAudioSpan {
+    int64_t pos = 0;                      ///< absolute token position of the first row
+    const uint16_t* rows = nullptr;       ///< n_rows rows of the residual's width, host BF16
+    int n_rows = 0;
+};
+
 struct PrefillRequest : PrefillCallbacks {
     const int32_t* tokens = nullptr;
     int n_tokens = 0;
@@ -187,6 +194,13 @@ struct PrefillRequest : PrefillCallbacks {
     int next_n = 0;                      ///< count of tokens at next_tokens (0: none)
     const PrefillImageSpan* images = nullptr; ///< optional: sorted image blocks inside [pos, pos + n_tokens)
     int n_images = 0;                    ///< count of image blocks in `images`
+    const PrefillAudioSpan* audio = nullptr;  ///< optional: sorted sound rows inside [pos, pos + n_tokens), see takes_audio()
+    int n_audio = 0;
+    int audio_layer = -1;
+    /// Optional: the residual after `probe_layer` at `probe_pos` (inside the request) is written here, one float per value.
+    std::vector<float>* probe = nullptr;
+    int64_t probe_pos = -1;
+    int probe_layer = -1;
 };
 
 /// Model-owned per-conversation state (recurrent state, KV, windows).
@@ -216,6 +230,8 @@ public:
     virtual bool prefill_yieldable() const { return false; }
     /// True when prefill_chunk accepts mixed text + PrefillImageSpan blocks in a single call.
     virtual bool prefill_mixed_images() const { return false; }
+    /// True when prefill_chunk takes PrefillAudioSpan rows of `width` values after layer `layer`.
+    virtual bool takes_audio(int width, int layer) const { (void) width; (void) layer; return false; }
     /// Preferred token span when coalescing mixed text + image blocks (0: engine default).
     virtual int prefill_mixed_chunk_rows() const { return 0; }
     /// The rows a decode_batch call holds in all; 0: this model's sessions do not batch their windows.
@@ -583,6 +599,8 @@ struct TokenNames {
     std::string reply_role;
     /// The role word after `turn` that opens a system turn (empty: none known): leading system turns are one system prompt.
     std::string system_role;
+    /// The token that stands for a row of sound (empty: none).
+    std::string audio_pad{};
 };
 
 class FlagArgs;

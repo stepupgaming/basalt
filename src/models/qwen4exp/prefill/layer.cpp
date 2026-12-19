@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
 #include <algorithm>
+#include <cstring>
 #include <string>
 
 namespace basalt::prefill {
@@ -29,6 +30,39 @@ static bool qsa_reads_fp16_only(const core::LayerView& v) {
     for (const char* n : {"attn_q.weight", "attn_k.weight", "attn_v.weight", "indexer.q_proj.weight", "indexer.k_proj.weight"}) {
         const core::WeightRef* w = need(v, n, e);
         if (w == nullptr || w->i8 == nullptr || w->ne0 != N) return false;
+    }
+    return true;
+}
+
+// Prefill::residual_edit after layer l: the sound rows of this chunk's positions, and the probed row
+bool Prefill::Run::Chunk::edit_residual(int64_t l) {
+    const ResidualEdit& ed = owner.residual_edit;
+    const size_t row_bytes = (size_t) D * sizeof(uint16_t);
+    bool ok = true, wait = false;
+    if (l == ed.layer)
+        for (const ResidualRows& s : ed.spans) {
+            const int64_t lo = std::max<int64_t>(p0, s.pos), hi = std::min<int64_t>(p0 + T, s.pos + s.n);
+            if (lo >= hi) continue;
+            ok = ok && cudaMemcpyAsync(m.Rb + (lo - p0) * D, s.rows + (lo - s.pos) * D, (size_t) (hi - lo) * row_bytes,
+                                       cudaMemcpyHostToDevice, m.cs) == cudaSuccess;
+            wait = true;
+        }
+    std::vector<uint16_t> row;
+    const bool probed = ed.probe != nullptr && l == ed.probe_layer && ed.probe_pos >= p0 && ed.probe_pos < p0 + T;
+    if (probed) {
+        row.resize((size_t) D);
+        ok = ok && cudaMemcpyAsync(row.data(), m.Rb + (ed.probe_pos - p0) * D, row_bytes, cudaMemcpyDeviceToHost, m.cs) == cudaSuccess;
+    }
+    if ((wait || probed) && (cudaStreamSynchronize(m.cs) != cudaSuccess || !ok)) {
+        err = "prefill: copying the sound's rows failed";
+        return false;
+    }
+    if (probed) {
+        ed.probe->resize((size_t) D);
+        for (int64_t i = 0; i < D; ++i) {
+            const uint32_t bits = (uint32_t) row[(size_t) i] << 16;
+            std::memcpy(&(*ed.probe)[(size_t) i], &bits, 4);
+        }
     }
     return true;
 }
@@ -139,10 +173,11 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             if (!moe(l, v)) return false;
         }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R
-        // in between (not the stage's last half, not before the PLE block of layer 1, not under a control vector)
+        // in between (not the stage's last half, not before the PLE block of layer 1, not under a control vector, not
+        // where residual_edit writes or reads)
         const int64_t nl = half == 0 ? l : l + 1;
         const bool fuse = nl < LE && !(half == 1 && nl == 1 && ple_on) &&
-                          !(half == 1 && basalt::kernels::cvec().covers(l));
+                          !(half == 1 && (basalt::kernels::cvec().covers(l) || owner.residual_edit.at(l)));
         if (fuse) {
             const core::LayerView vn(*m.wt, nl);
             const char* pn = half == 0 ? "hc_ffn_" : "hc_attn_";
@@ -174,6 +209,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             basalt::kernels::cvec_apply(m.R, l, T, D, nullptr, 0, nullptr, 0, false, m.cs);
             r_narrow(m.Rb, T * D, m.cs);
         }
+        if (half == 1 && owner.residual_edit.at(l) && !edit_residual(l)) return false;
     }
     // the block drafter's tap of the last layer: the chunk's final hc read over its last rows (the mix entering the
     // final norm), what the drafter's context rows hold at their positions

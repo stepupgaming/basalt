@@ -106,12 +106,17 @@ int SessionRuntime::init_after_input() {
             basalt::log::error("basalt serve", "%s", r.message.c_str());
             return 1;
         }
+    if (o.audio != nullptr && !sessions_[0]->takes_audio(o.audio->width(), o.audio->layer())) {
+        basalt::log::error("basalt serve", "this model does not take the ear's rows (%d values after layer %d)", o.audio->width(), o.audio->layer());
+        return 1;
+    }
     note_free_vram();
     start_guard();
     // whether the in-engine encoder reads video: FFmpeg found, for a model that reads the shared patches or its own
     if (o.vision_in_engine && (sessions_[0]->reads_patches() || sessions_[0]->reads_video())) std::printf("%s\n", basalt::vision::video_line().c_str());
-    std::printf("INFO %s%s\n", (identity_words() + sessions_[0]->info_words()).c_str(),
-                sessions_[0]->prefill_yieldable() ? " prefill_yield_media=1 media_cache=1" : " media_cache=1");
+    std::printf("INFO %s%s%s\n", (identity_words() + sessions_[0]->info_words()).c_str(),
+                sessions_[0]->prefill_yieldable() ? " prefill_yield_media=1 media_cache=1" : " media_cache=1",
+                o.audio == nullptr ? "" : o.audio->has_pause() ? " audio=1 audio_pause=1" : " audio=1");
     kv_ceiling_note();
     std::printf("READY %lld stop\n", (long long) o.max_context);
     std::fflush(stdout);

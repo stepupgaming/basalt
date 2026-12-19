@@ -815,6 +815,10 @@ int Session::prefill_alone_rows() const {
 
 // Positions [pos, pos + n) read into the slot, on the main card (or across the cards): the prompt path's buffers are
 // lent from the expert cache for the part and stay lent until end_prompt, while the read goes on in more parts.
+bool Session::takes_audio(int width, int layer) const {
+    return width == basalt::kernels::ple_hc_dim() && layer >= 0 && layer < e_.g.n_layers;
+}
+
 Result Session::prefill_chunk(const basalt::model::PrefillRequest& r) {
     clear_drawn();
     std::string err;
