@@ -217,6 +217,11 @@ class ServicePrompt:
                 _refuse_images(f"a video's fps must be a number above 0 and at most 60, not {fps!r}")
             if frames is not None and (isinstance(frames, bool) or not isinstance(frames, int) or not 4 <= frames <= 768):
                 _refuse_images(f"a video's max_frames must be a whole number from 4 to 768, not {frames!r}")
+            tokens, start = item.get("max_tokens"), item.get("start")
+            if tokens is not None and (isinstance(tokens, bool) or not isinstance(tokens, int) or not 64 <= tokens <= 262144):
+                _refuse_images(f"a video's max_tokens must be a whole number from 64 to 262144, not {tokens!r}")
+            if start is not None and (isinstance(start, bool) or not isinstance(start, (int, float)) or not 0 <= start < 1e7):
+                _refuse_images(f"a video's start must be a number of seconds from 0, not {start!r}")
 
     def _video_state_check(self) -> None:
         """Refuse the video when the encoder process reads none (no FFmpeg found); the reason is its own."""
@@ -295,7 +300,10 @@ class ServicePrompt:
         if media:
             results = self._encode_media(media, images, videos, image_access)
             # each video's marker becomes its groups' text before the prompt is tokenized
-            spliced = [self.dialect.video_text(r.times, r.rows) for r in results if not isinstance(r, int)] if videos else None
+            # (a clip's own `start` makes its times the film's)
+            read = [r for r in results if not isinstance(r, int)]
+            spliced = [self.dialect.video_text([t + (item.get("start") or 0) for t in r.times], r.rows)
+                       for item, r in zip(videos, read)] if videos else None
         ids = self.encode_prompt(messages, tools, kwargs, spliced, force)
         if images:
             ids = self._expand_images(ids, [r for r in results if isinstance(r, int)])
@@ -475,7 +483,7 @@ class ServicePrompt:
                         self.embeddings.path, results = self.vision.encode(datas)
                     else:
                         jobs = [(item["type"], data, None if item["type"] == "image" else
-                                 {"max_tokens": self.video_max_tokens, **{k: item[k] for k in ("fps", "max_frames") if k in item}})
+                                 {"max_tokens": self.video_max_tokens, **{k: item[k] for k in ("fps", "max_frames", "max_tokens") if k in item}})
                                 for item, data in zip(media, datas)]
                         self.embeddings.path, results = self.vision.encode_media(jobs)
                     ms = (time.monotonic() - started) * 1000
