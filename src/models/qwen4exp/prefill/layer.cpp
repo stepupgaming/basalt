@@ -11,6 +11,7 @@
 #include "basalt/prefill/i8_gemm.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <cuda_runtime.h>
 #include <string>
 
@@ -66,6 +67,39 @@ bool Prefill::Run::Chunk::defer_output(const core::WeightRef* wo) {
         !basalt::kernels::tp_packed_fits(*m.tp_sync, (int) T, (int) N) ||
         basalt::kernels::tp_sliced_count((int) T) < 2) return false;
     sliced_out = wo;
+    return true;
+}
+
+// Prefill::residual_edit after layer l: the sound rows of this chunk's positions, and the probed row
+bool Prefill::Run::Chunk::edit_residual(int64_t l) {
+    const ResidualEdit& ed = owner.residual_edit;
+    const size_t row_bytes = (size_t) D * sizeof(uint16_t);
+    bool ok = true, wait = false;
+    if (l == ed.layer)
+        for (const ResidualRows& s : ed.spans) {
+            const int64_t lo = std::max<int64_t>(p0, s.pos), hi = std::min<int64_t>(p0 + T, s.pos + s.n);
+            if (lo >= hi) continue;
+            ok = ok && cudaMemcpyAsync(m.Rb + (lo - p0) * D, s.rows + (lo - s.pos) * D, (size_t) (hi - lo) * row_bytes,
+                                       cudaMemcpyHostToDevice, m.cs) == cudaSuccess;
+            wait = true;
+        }
+    std::vector<uint16_t> row;
+    const bool probed = ed.probe != nullptr && l == ed.probe_layer && ed.probe_pos >= p0 && ed.probe_pos < p0 + T;
+    if (probed) {
+        row.resize((size_t) D);
+        ok = ok && cudaMemcpyAsync(row.data(), m.Rb + (ed.probe_pos - p0) * D, row_bytes, cudaMemcpyDeviceToHost, m.cs) == cudaSuccess;
+    }
+    if ((wait || probed) && (cudaStreamSynchronize(m.cs) != cudaSuccess || !ok)) {
+        err = "prefill: copying the sound's rows failed";
+        return false;
+    }
+    if (probed) {
+        ed.probe->resize((size_t) D);
+        for (int64_t i = 0; i < D; ++i) {
+            const uint32_t bits = (uint32_t) row[(size_t) i] << 16;
+            std::memcpy(&(*ed.probe)[(size_t) i], &bits, 4);
+        }
+    }
     return true;
 }
 
@@ -245,7 +279,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         // in between (not the stage's last half, not before the PLE block of layer 1, not under a steered layer)
         const int64_t nl = half == 0 ? l : l + 1;
         const bool fuse = nl < c_le && !(half == 1 && nl == 1 && ple_on) &&
-                          !(half == 1 && adapted(l, basalt::models::qwen4exp::Proj::Stream));
+                          !(half == 1 && (adapted(l, basalt::models::qwen4exp::Proj::Stream) || owner.residual_edit.at(l)));
         // TP=2: each card holds its half of this half's output, an FP32 partial (tp_bo32, or the MoE half's combine
         // still to run, tp_comb); the sum of the two is rounded to BF16 once, the one card's rounding of the product
         const Impl::TpComb tcb = m.tp_comb;
@@ -389,6 +423,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
         m.comb = HcCombine{};
         if (half == 1) adapt_streams(l);
+        if (half == 1 && owner.residual_edit.at(l) && !edit_residual(l)) return false;
     }
     // the block drafter's hc_mean taps: the chunk's last rows, every write of layer l in their streams
     for (size_t k = 0; k < owner.df_layers_.size() && owner.df_taps_ != nullptr && owner.df_hc_mean_; ++k)

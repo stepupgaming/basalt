@@ -744,6 +744,11 @@ bool Session::shares_prompt_prefixes() const {
         : (e_.stages.empty() && e_.xcache.slots() >= experts && e_.xcache.resident() >= experts));
 }
 
+// Not in tensor mode: its layers write each half's rows in slices, with no point where whole rows can be replaced.
+bool Session::takes_audio(int width, int layer) const {
+    return !e_.tp.active && width == basalt::kernels::ple_hc_dim() && layer >= 0 && layer < e_.g.n_layers;
+}
+
 // Positions [pos, pos + n) read into the slot, on the main card (or across the cards): the prompt path's buffers are
 // lent from the expert cache for the part and stay lent until end_prompt, while the read goes on in more parts.
 Result Session::prefill_chunk(const basalt::model::PrefillRequest& r) {

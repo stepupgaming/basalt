@@ -33,9 +33,9 @@ inline grammar::ToolForm qwen_tool_form() {
     return f;
 }
 
-/// The end-of-turn, turn, image-pad and video-pad tokens.
+/// The end-of-turn, turn, image-pad, video-pad and audio-pad tokens.
 inline model::TokenNames qwen_token_names() {
-    return {{"<|endoftext|>", "<|im_end|>"}, "<|im_start|>", "<|image_pad|>", "<|video_pad|>", "assistant", "system"};
+    return {{"<|endoftext|>", "<|im_end|>"}, "<|im_start|>", "<|image_pad|>", "<|video_pad|>", "assistant", "system", "<|audio_pad|>"};
 }
 
 }  // namespace basalt::program

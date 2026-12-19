@@ -205,6 +205,13 @@ struct PrefillCallbacks {
     std::function<bool()> stop;          ///< true ends the read at a chunk's end
 };
 
+/// Rows of sound inside a PrefillRequest: they replace the model's residual after PrefillRequest::audio_layer at these positions.
+struct PrefillAudioSpan {
+    int64_t pos = 0;                      ///< absolute token position of the first row
+    const uint16_t* rows = nullptr;       ///< n_rows rows of the residual's width, host BF16
+    int n_rows = 0;
+};
+
 struct PrefillRequest : PrefillCallbacks {
     const int32_t* tokens = nullptr;
     int n_tokens = 0;
@@ -227,6 +234,13 @@ struct PrefillRequest : PrefillCallbacks {
     /// Optional, at a settled interior pass boundary. The absolute position and running state are valid for this
     /// call only. A model may skip it and must keep its normal partition of the read.
     std::function<bool(int64_t, const core::RunningState&, std::string&)> checkpoint;
+    const PrefillAudioSpan* audio = nullptr;  ///< optional: sorted sound rows inside [pos, pos + n_tokens), see takes_audio()
+    int n_audio = 0;
+    int audio_layer = -1;
+    /// Optional: the residual after `probe_layer` at `probe_pos` (inside the request) is written here, one float per value.
+    std::vector<float>* probe = nullptr;
+    int64_t probe_pos = -1;
+    int probe_layer = -1;
 };
 
 /// Model-owned per-conversation state (recurrent state, KV, windows).
@@ -289,6 +303,8 @@ public:
     virtual bool prefill_mixed_images() const { return false; }
     /// True when the session may accept groups of complete pictures. Each kind of group may decline independently.
     virtual bool prefill_image_groups() const { return false; }
+    /// True when prefill_chunk takes PrefillAudioSpan rows of `width` values after layer `layer`.
+    virtual bool takes_audio(int width, int layer) const { (void) width; (void) layer; return false; }
     /// Preferred token span when coalescing mixed text + image blocks (0: engine default).
     virtual int prefill_mixed_chunk_rows() const { return 0; }
     /// True when prefill_chunk takes pictures wherever they lie among its tokens, also part of one: the server then cuts,
@@ -699,6 +715,8 @@ struct TokenNames {
     std::string reply_role;
     /// The role word after `turn` that opens a system turn (empty: none known): leading system turns are one system prompt.
     std::string system_role;
+    /// The token that stands for a row of sound (empty: none).
+    std::string audio_pad{};
 };
 
 class FlagArgs;

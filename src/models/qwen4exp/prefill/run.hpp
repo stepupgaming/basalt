@@ -96,6 +96,7 @@ struct Prefill::Run::Chunk {
     i8::Epilogue out_epi() const { return m.tp_sync != nullptr ? i8::Epilogue::Store : i8::Epilogue::StoreBF16; }
     bool use_sparse_history(const core::QsaState& st, int64_t gdn_ahead, int stage_mode) const;
     bool stage_history(int64_t l);
+    bool edit_residual(int64_t l);
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
     bool moe(int64_t l, const core::LayerView& v);

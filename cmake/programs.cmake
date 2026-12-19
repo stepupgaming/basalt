@@ -12,6 +12,9 @@ target_link_libraries(serve_policy PUBLIC platform warnings)
 
 add_library(serve_shared STATIC src/program/serve/commands.cpp
             src/program/serve/runtime_state.cpp
+            src/program/serve/audio_adapter.cu
+            src/program/serve/audio_ear.cu
+            src/program/serve/audio_input.cpp
             src/program/serve/batch_round.cpp
             src/program/serve/slot_window.cpp
             src/program/serve/protocol.cpp
@@ -35,7 +38,7 @@ add_library(serve_shared STATIC src/program/serve/commands.cpp
             src/program/cli/tokens.cpp
             src/program/cli/help.cpp)
 target_include_directories(serve_shared PUBLIC include PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
-target_link_libraries(serve_shared PUBLIC serve_policy adapter_files tiers model engine_session grammar tokenizer spec trace_recorder ${_gpu_runtime_target})
+target_link_libraries(serve_shared PUBLIC serve_policy adapter_files tiers model engine_session grammar tokenizer spec trace_recorder cublas_library ${_gpu_runtime_target})
 
 add_executable(basalt src/program/generate.cpp
                        src/program/generate/adapter.cpp

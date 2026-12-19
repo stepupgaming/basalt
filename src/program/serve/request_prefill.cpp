@@ -105,7 +105,8 @@ Flow Request::read_prompt() {
     media_at = -1;
     media_prefix_at = -1;
     const auto is_pad = [&](int64_t id) {
-        return id == runtime_.o.image_pad_id || (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id);
+        return id == runtime_.o.image_pad_id || (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id) ||
+               (runtime_.o.audio_pad_id >= 0 && id == runtime_.o.audio_pad_id);
     };
     if (runtime_.o.prompt_cache > 0 && !runtime_.req_imgs.empty()) {
         int64_t end = runtime_.req_imgs.back().start;
@@ -115,6 +116,9 @@ Flow Request::read_prompt() {
         // exactly where the picture's rows end: a model that reads a picture as one block of rows can stop a read only
         // at a picture's edge
         if (end > std::max(resume, root_at) && end < last) media_at = end;
+        // a live sound's last rows are read again as it goes on: the next read continues from the row before them
+        // (media_prefix_at), and nothing after them is worth a stop
+        if (req_sound_tail) media_at = turn_at = -1;
     }
     limit_parts();
     shared_at = runtime_.shared_prompt_cuts(ids32);
@@ -122,8 +126,7 @@ Flow Request::read_prompt() {
     for (int64_t& cut : shared_at) {
         for (const auto& image : runtime_.req_imgs) {
             int64_t end = image.start;
-            while (end < n && (ids[(size_t) end] == runtime_.o.image_pad_id ||
-                   (runtime_.o.video_pad_id >= 0 && ids[(size_t) end] == runtime_.o.video_pad_id))) ++end;
+            while (end < n && is_pad(ids[(size_t) end])) ++end;
             if (cut > image.start && cut < end) cut = image.start;
         }
     }
@@ -136,7 +139,8 @@ Flow Request::read_prompt() {
     stride_at.clear();
     if (runtime_.o.prompt_cache > 0 && ppl == nullptr) {
         const int64_t last = turn_at > 0 ? turn_at : n - 1;
-        const int64_t pictures = media_end_boundary(runtime_.req_imgs, ids, runtime_.o.image_pad_id, runtime_.o.video_pad_id);
+        const int64_t pictures = media_end_boundary(runtime_.req_imgs, ids, runtime_.o.image_pad_id, runtime_.o.video_pad_id,
+                                                    runtime_.o.audio_pad_id);
         const int64_t from = std::max(at, pictures);
         stride_at = stride_stops(from, last, root_at, prompt_checkpoint_rows(), basalt::program::conv_cache::kStrides);
     }

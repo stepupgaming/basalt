@@ -26,6 +26,7 @@ HeldMeet Request::meets(std::span<const int32_t> held, const std::vector<ImgKey>
     if ((geni || !imgs.empty()) && !respell_keeps_pads(ids32.data(), held.data(), m, !held_imgs.empty(),
                                                        runtime_.o.image_pad_id, runtime_.o.video_pad_id))
         return {};
+    if (!imgs.empty() && !respell_keeps_pads(ids32.data(), held.data(), m, !held_imgs.empty(), runtime_.o.audio_pad_id, -1)) return {};
     // A continuation must keep the reply tokens already drawn, even when the prompt changes length.
     if (m.respelled() && req_reply > 0 && req_reply <= n && m.resume > req_reply) return {};
     return m;

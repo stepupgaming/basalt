@@ -18,6 +18,7 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/core/trace.hpp"
 #include "basalt/model/batch_driver.hpp"
+#include "basalt/program/audio_input.hpp"
 #include "basalt/program/community_row.hpp"
 #include "basalt/program/model_registry.hpp"
 #include "basalt/program/conv_cache.hpp"
@@ -58,6 +59,12 @@ struct Block {
     uint64_t hash = 0;
     int n_rows = 0;
     basalt::model::ImageGrid grid;
+};
+
+/// A sound of the request's prompt: its rows go to the positions [at, at + sound.rows()).
+struct SoundBlock {
+    int64_t at = 0;
+    audio::Sound sound;
 };
 
 class SessionRuntime final : public Runtime {
@@ -413,11 +420,30 @@ public:
 private:
     Flow prepare_image() override;
     void place_media() override {
-        for (size_t i = 0; i < blocks_.size(); ++i) blocks_[i].at = runtime_.req_imgs[i].start;
+        // the keys are in prompt order, a sound's settled rows and its tail each with one
+        size_t key = 0, s = 0;
+        const auto place_sound = [&] {
+            SoundBlock& b = sounds_[s++];
+            b.at = runtime_.req_imgs[key].start;
+            key += (b.sound.settled > 0) + (b.sound.tail > 0);
+        };
+        for (Block& b : blocks_) {
+            while (s < sounds_.size() && sounds_[s].at < b.at) place_sound();
+            b.at = runtime_.req_imgs[key++].start;
+        }
+        while (s < sounds_.size()) place_sound();
     }
     int64_t held_tokens(int* source = nullptr);
     std::string rows_needed(int64_t from) const;
     void pass_blocks(bool rows);
+    std::string prepare_sound();
+    /// The sound rows inside the part, and the probed row of a request that asks for the pause.
+    void add_sound(basalt::model::PrefillRequest& pr);
+    bool sound_from(int64_t pos) const { return !sounds_.empty() && sounds_.back().at + sounds_.back().sound.rows() > pos; }
+    /// Whether [from, to) holds a row of sound.
+    bool sound_in(int64_t from, int64_t to) const {
+        return std::any_of(sounds_.begin(), sounds_.end(), [&](const SoundBlock& b) { return b.at < to && b.at + b.sound.rows() > from; });
+    }
     Flow admit_room() override;
     Flow decode() override;
     Flow complete_begin() override;
@@ -456,6 +482,9 @@ private:
     double timing_verify_{}, timing_commit_{}, timing_commit_draft_emit_{};
     SessionRuntime& rt_;
     std::vector<Block> blocks_;
+    std::vector<SoundBlock> sounds_;
+    std::vector<basalt::model::PrefillAudioSpan> sound_spans_;
+    std::vector<float> probe_;   ///< the residual at the last sound's last row (pause=1), empty until it is read
     std::vector<int32_t> history_;
     uint64_t draws_ = 0;
     int forced_ = 0;   // the window's forced prompt rows before its emitted row
