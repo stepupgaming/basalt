@@ -17,8 +17,9 @@ class WeightTable;
 namespace basalt::models::qwen4exp::variant {
 
 /// BASALT_VARIANT_DIR may name several folders, separated by ';'. The one whose merge.json "pack" has the file name of
-/// `pack_path` is the one for this pack; empty when none is (`why` says so, for the log and for requests).
-std::string pick_dir(const std::string& list, const std::string& pack_path, std::string& why);
+/// `pack_path` is the one for this pack, or that of `joined_from`, the pack a file with an ear was made from (empty for
+/// none); empty when none is (`why` says so, for the log and for requests).
+std::string pick_dir(const std::string& list, const std::string& pack_path, const std::string& joined_from, std::string& why);
 
 bool prepare(const std::string& dir, const DenseI8& i8, const basalt::core::ModelFile& mf, const basalt::core::WeightTable& wt,
              uint8_t* block, uint64_t bytes, int64_t lb, int64_t le, bool outside, std::string& err);

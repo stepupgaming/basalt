@@ -194,7 +194,10 @@ int weights(Context& context) {
         // with none the variant is off for this pack, never another pack's weights.
         if (const char* vd = std::getenv("BASALT_VARIANT_DIR"); vd != nullptr && *vd != 0) {
             std::string why;
-            const std::string dir = variant::pick_dir(vd, context.model_file->path(), why);
+            // a pack joined with an ear (tools/convert/ear_pack.py) keeps the dense weights of the pack it names
+            const basalt::core::Json* ear = context.model_file->meta().get("audio");
+            const basalt::core::Json* joined = ear != nullptr ? ear->get("pack") : nullptr;
+            const std::string dir = variant::pick_dir(vd, context.model_file->path(), joined != nullptr ? joined->s : std::string(), why);
             if (dir.empty()) {
                 basalt::log::info("basalt generate", "variant off for this pack: %s", why.c_str());
                 basalt::core::variant_hook().off = "the weights variant is off for this pack: " + why;
