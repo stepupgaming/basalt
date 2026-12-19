@@ -5,9 +5,9 @@ offline into small side copies of the pack's sections, then lets the server swap
 by model name. One loaded model serves both: ask for the LoRA's name and you get the LoRA, ask for anything else and
 you get the normal weights.
 
-Measured on an RTX 5080-class card (16 GB) with `Qwen4-35B-A3B-NVFP4.basalt` and the Panda-1 creative-writing LoRA:
+Measured on Basalt 0.9.0 and an RTX 5060 Ti (16 GB) with `Qwen4-35B-A3B-Abliterated-NVFP4.basalt` and the Panda-1 creative-writing LoRA:
 
-- switch in ~50 ms (the first one after a load ~1.5 s, see below); generation speed unchanged (~120-135 t/s)
+- switch in ~50 ms (the first one after a load ~1.5 s, see below); generation speed unchanged (about 150 tok/s on prose, with or without it)
 - disk: +1.4 GB per pack for the merged sections; RAM: +2.7 GB pinned (both versions kept); VRAM: +0
 - after switching back, the card holds the pack's bytes exactly (checked byte for byte at run time)
 
