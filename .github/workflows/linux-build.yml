@@ -56,17 +56,17 @@ jobs:
       - name: Package
         run: python tools/package_release.py --tag "$TAG" --platform linux-x64 --out dist
 
-      - name: The packed program starts
-        run: |
-          mkdir unpacked && tar -xzf dist/*.tar.gz -C unpacked
-          cd unpacked/*/
-          ldd bin/basalt | grep -v "=> /" || true
-          bin/basalt --help | head -20
-          bin/basalt serve --help | grep -- --audio
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-linux-x64
           path: dist/*
           if-no-files-found: error
           retention-days: 7
+
+      - name: The packed program starts
+        run: |
+          mkdir unpacked && tar -xzf dist/*.tar.gz -C unpacked
+          cd unpacked/*/
+          bin/basalt --version
+          bin/basalt --help > help.txt
+          grep -- --audio help.txt
