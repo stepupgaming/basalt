@@ -1,9 +1,9 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
 
-> **This is a fork.** It is [Basalt](https://github.com/jesdga95/basalt) 0.9.0 plus a [LoRA switch](https://github.com/stepupgaming/basalt/blob/qwen4-lora/docs/community/lora-switch.md) for Qwen4-35B-A3B:
+> **This is a fork.** It is [Basalt](https://github.com/jesdga95/basalt) 0.10.0 plus a [LoRA switch](https://github.com/stepupgaming/basalt/blob/qwen4-lora/docs/community/lora-switch.md) for Qwen4-35B-A3B:
 > one loaded model serves both its normal weights and a LoRA, picked by the model name in each request.
 > The [`qwen4-lora-speech` branch](https://github.com/stepupgaming/basalt/tree/qwen4-lora-speech) has the same, plus speech input. Please don't report the fork's problems to Basalt's author.
-> Windows builds: [releases](https://github.com/stepupgaming/basalt/releases).
+> Builds: [releases](https://github.com/stepupgaming/basalt/releases). The fork's 0.10.1 is Basalt 0.10.0 with our changes; Basalt itself has no 0.10.1.
 
 Basalt is a local inference engine for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, **Mistral 5 Nano** and **Muse Glimmer 1.5**. It runs
 on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the integrated Blackwell of the DGX Spark and the RTX Spark
