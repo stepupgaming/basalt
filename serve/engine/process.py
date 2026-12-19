@@ -96,9 +96,12 @@ from serve.engine.process_solo import EngineSolo
 # fails. ProcessEngine.silence_s overrides it (0: wait forever).
 ENGINE_SILENCE_S = 300.0
 # The read of the engine's READY line has a timeout: a blocking read that never returns would hold the request turn
-# for good (the engine sits idle, so no watchdog fires). Generous: a cold model load is not a hang. A process that
-# says nothing for this long is ended, and the next request starts it again.
+# for good (the engine sits idle, so no watchdog fires). It counts from the last sign of life, a line from the engine
+# or growth of its log (each stretch of weights read is a log line), not from the start: a pack on a hard drive can
+# take longer than this to load, and that is not a hang. A process that says nothing for this long is ended, and the
+# next request starts it again.
 ENGINE_READY_S = 900.0
+ENGINE_READY_POLL_S = 5.0
 QUIT_S = 20.0            # an engine's time to end after QUIT
 QUIT_DISK_S = 300.0      # ... with a disk tier: it writes the conversations it holds first
 
@@ -330,7 +333,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                 narrator.start()
             self.max_context = 0
             ready_q = self._launch(engine_bin, args, cwd, log, env)
-            failure = self._wait_ready(ready_q, kv_rooms)
+            failure = self._wait_ready(ready_q, kv_rooms, log)
         except BaseException:
             self._abort_start(kill=True)
             raise
@@ -379,17 +382,26 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.pump = self._run.start_reader(self._ready_pump, proc, ready_q, self.log)
         return ready_q
 
-    def _wait_ready(self, ready_q, kv_rooms):
+    def _wait_ready(self, ready_q, kv_rooms, log=None):
         """None on success, an empty string on EOF (use the log), otherwise the reason to kill the child."""
-        ready_deadline = time.monotonic() + ENGINE_READY_S
-        while True:
-            left = ready_deadline - time.monotonic()
-            if left <= 0:
-                return f"the engine did not report READY within {ENGINE_READY_S:.0f} s"
+        def log_size():
             try:
-                line = ready_q.get(timeout=left)
+                return os.path.getsize(log) if log else 0
+            except OSError:
+                return 0
+
+        alive, size = time.monotonic(), log_size()
+        while True:
+            left = alive + ENGINE_READY_S - time.monotonic()
+            if left <= 0:
+                return f"the engine was silent for {ENGINE_READY_S:.0f} s before it reported READY"
+            try:
+                line = ready_q.get(timeout=min(left, ENGINE_READY_POLL_S))
             except queue.Empty:
+                if (now := log_size()) != size:
+                    alive, size = time.monotonic(), now
                 continue
+            alive = time.monotonic()
             if line is None:
                 return ""
             if relay_auto_flags(line):
