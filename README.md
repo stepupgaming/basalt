@@ -1,10 +1,10 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
 
 > **This is a fork.** It is [Basalt](https://github.com/jesdga95/basalt) 0.9.0 plus two things for Qwen4-35B-A3B:
-> - [**speech input**](https://github.com/stepupgaming/basalt/blob/audio/docs/sound.md): talk to it, and it answers the sound itself. You need a model file with the ear: [original](https://huggingface.co/babybirdprd/Qwen4-35B-A3B-Hears-NVFP4-Basalt) or [abliterated](https://huggingface.co/babybirdprd/Qwen4-35B-A3B-Abliterated-Hears-NVFP4-Basalt).
-> - a [LoRA switch](https://github.com/stepupgaming/basalt/blob/audio/docs/community/lora-switch.md): one loaded model serves both its normal weights and a LoRA, picked by the model name in each request.
+> - [**speech input**](https://github.com/stepupgaming/basalt/blob/qwen4-lora-speech/docs/sound.md): talk to it, and it answers the sound itself. You need a model file with the ear: [original](https://huggingface.co/babybirdprd/Qwen4-35B-A3B-Hears-NVFP4-Basalt) or [abliterated](https://huggingface.co/babybirdprd/Qwen4-35B-A3B-Abliterated-Hears-NVFP4-Basalt).
+> - a [LoRA switch](https://github.com/stepupgaming/basalt/blob/qwen4-lora-speech/docs/community/lora-switch.md): one loaded model serves both its normal weights and a LoRA, picked by the model name in each request.
 >
-> The [`panda-0.9` branch](https://github.com/stepupgaming/basalt/tree/panda-0.9) has the LoRA switch without the speech part. Please don't report the fork's problems to Basalt's author.
+> The [`qwen4-lora` branch](https://github.com/stepupgaming/basalt/tree/qwen4-lora) has the LoRA switch without the speech part. Please don't report the fork's problems to Basalt's author.
 > Windows builds: [releases](https://github.com/stepupgaming/basalt/releases).
 
 Basalt is a local inference engine for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4** and **GLM-5.3-Flash**. It runs
