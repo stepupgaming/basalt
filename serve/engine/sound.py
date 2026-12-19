@@ -3,7 +3,10 @@
 A clip is sent to the engine whole. A live stream (POST /v1/audio/streams) is heard while it is spoken: the engine takes in
 each piece as it comes, and a request that names the stream reads what has been said so far. The engine hears one stream at
 a time, so the server keeps every stream's samples and sends them again when another one had the turn, or the engine
-restarted."""
+restarted.
+
+The ear can be unloaded and loaded while the engine runs (POST /v1/audio/unload, /v1/audio/load). The engine keeps the rows
+of what it has heard, so only new sound needs the ear, and loads it again."""
 from __future__ import annotations
 
 import base64
@@ -21,6 +24,9 @@ STREAMS_MAX = 16
 STREAM_IDLE_S = 600.0           # a stream nobody pushed to or asked about for this long is dropped
 TURN_S = 5.0                    # a push takes the engine's ear from another stream only after it was quiet this long
 WAV_ONLY = "a sound must be a WAV file (convert others first: ffmpeg -i in.mp3 out.wav)"
+SWITCH_S = 300.0                # a load or unload waits this long for the replies being written
+UNLOADED = "the ear is not loaded"          # the engine's words (audio_input.cpp)
+SLOTS_BUSY = "batch slots are decoding"     # (commands.cpp)
 NO_EAR = "this model has no ear, so it cannot hear sound (it needs a model file with one, or --audio FILE)"
 
 
@@ -143,9 +149,39 @@ class Sounds:
         self.lock = threading.Lock()                        # `streams` and their samples
         self.live: Stream | None = None                     # the stream the engine hears now
         self.start = None                                   # ... in this start of the engine
+        self.moving = False                                 # a load or unload waits or runs: no new reply begins
+        self.moved = lambda: None                           # called after one, with the turn still held
 
     def available(self) -> bool:
         return str((getattr(self.engine, "info", None) or {}).get("audio")) == "1"
+
+    def loaded(self) -> bool:
+        """The ear's weights are on the GPU (unloaded, the engine keeps what it has heard, and hears nothing new)."""
+        return self.available() and str(self.engine.info.get("audio_loaded", "1")) == "1"
+
+    def switch(self, on: bool, wait: float = SWITCH_S) -> None:
+        """Load or unload the ear, once no parallel reply is being written. ValueError when that took too long or the ear
+        does not fit."""
+        if self.loaded() == on:
+            return
+        self.moving = True
+        until, started = time.monotonic() + wait, time.monotonic()
+        try:
+            while True:
+                try:
+                    self.engine.sound("LOAD" if on else "UNLOAD")
+                    break
+                except ValueError as e:
+                    if SLOTS_BUSY not in str(e) or time.monotonic() > until:
+                        why = str(e).removeprefix("the sound could not be read: ")
+                        raise ValueError(f"the ear could not be {'loaded' if on else 'unloaded'}: {why}") from None
+                time.sleep(0.05)
+            self.live = None
+            self.engine.info["audio_loaded"] = "1" if on else "0"
+            print(f"[server] the ear is {'loaded' if on else 'unloaded'}, in {time.monotonic() - started:.1f} s", flush=True)
+        finally:
+            self.moving = False
+            self.moved()
 
     def _start(self):
         return getattr(self.engine, "gen", 0)
@@ -195,7 +231,7 @@ class Sounds:
             other = self.live
             if other is not None and other is not s and not other.ended and time.monotonic() - other.at < TURN_S:
                 return
-            if self.available() and self.engine.alive() and not self.engine.asleep:
+            if self.loaded() and self.engine.alive() and not self.engine.asleep:
                 self._hear(s)
         except EngineDied:
             pass                                            # the next request starts the engine and sends it all
@@ -232,7 +268,17 @@ class Sounds:
             self.live = None
 
     def rows_of(self, x) -> tuple[str, int]:
-        """(the engine's handle, its rows) of a clip's samples or of a stream as it stands."""
+        """(the engine's handle, its rows) of a clip's samples or of a stream as it stands. Sound the engine has not heard
+        before loads an unloaded ear."""
+        try:
+            return self._rows_of(x)
+        except ValueError as e:
+            if UNLOADED not in str(e):
+                raise
+        self.switch(True)
+        return self._rows_of(x)
+
+    def _rows_of(self, x) -> tuple[str, int]:
         if isinstance(x, Stream):
             if not x.pcm:
                 raise ValueError("the audio stream has no sound yet")

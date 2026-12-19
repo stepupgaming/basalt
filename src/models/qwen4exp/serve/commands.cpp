@@ -175,6 +175,30 @@ bool Engine::vram_reserve(int64_t mib, int64_t& slots_now, std::string& e) {
     return ok;
 }
 
+// `mib` more than the start's reserve free on CUDA0 for something beside the model, or (0) the cache back to its size.
+// A cache that cannot change size lends nothing: the caller reads the free VRAM itself.
+bool Engine::lend_vram(int64_t mib, std::string& e) {
+    if (g.dense() || multi_gpu || peer.valid() || !xcache.segmented()) return true;
+    std::string cmd = "VRAM", reply;
+    if (mib > 0) {
+        // what is free now stays free beside the loan, up to what a start leaves for its windows and images
+        size_t free_b = 0, total_b = 0;
+        basalt::core::gpu_mem_info(&free_b, &total_b);
+        const int64_t reserve = o.vram_reserve_mib, free_mib = (int64_t) (free_b >> 20), mapped = xcache.mapped_bytes();
+        int64_t want = mib + std::clamp<int64_t>(free_mib, reserve, reserve + 1024);
+        // The cache keeps whole segments, so it gives up to one segment less than asked.  A loan that would leave under
+        // half the reserve takes that segment too.
+        if (want > free_mib) {
+            const int64_t last = xcache.seg_start_below(mapped - ((want - free_mib) << 20));   // the last one it keeps
+            const int64_t next = last < 0 ? mapped : xcache.seg_end_after(last);
+            if (last >= 0 && free_mib + ((mapped - next) >> 20) < mib + reserve / 2)
+                want = std::max(want, free_mib + ((mapped - last) >> 20) + 16);   // 16: the free VRAM moves a little
+        }
+        cmd += " " + std::to_string(want);
+    }
+    return vram_command(cmd, e, true, &reply);
+}
+
 Engine::~Engine() {
     if (loan_return_.worker.joinable()) loan_return_.worker.join();
     ba_join();

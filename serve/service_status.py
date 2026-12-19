@@ -351,7 +351,7 @@ class ServiceStatus:
             "concurrency": {"serving": serving, "requested": requested, **self.scheduler()},
             "dialects": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
             "vision": {"enabled": images, "available": images, "error": None},
-            "audio": {"enabled": self.audio_on()},
+            "audio": {"enabled": self.audio_on(), "loaded": self.loaded() and self.sounds.loaded()},
             "activity": {"requests": self.requests_done + int(busy), "in_flight": int(busy) + int(s.get("queued") or 0),
                          "last_request_at": int(last_at) if last_at else None},
             "last_timings": last_t,

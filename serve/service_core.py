@@ -337,6 +337,7 @@ class ServiceCore:
         self.stopping = threading.Event()               # set at shutdown: nothing starts the engine again
         self.embeddings = threading.local()           # this request's image embeddings file (path) and sounds
         self.sounds = Sounds(engine, self.fifo)
+        self.sounds.moved = self._ear_moved
         self.has_ear = False                            # the model file or --audio brings an ear (known before a load)
         self.api_key = ""                              # when set, /v1/* requires it
         self.image_sources = ImageSources()             # --image-url-host and --image-dir; remote, as is any default

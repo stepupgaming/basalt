@@ -283,6 +283,11 @@ int64_t ExpertCache::slots_after_shrink(int64_t keep_bytes) const {
 // Read-only; the same `layout_.off[i] < pos` rule `shrink` and `slots_after_shrink` select with.
 int64_t ExpertCache::seg_start_below(int64_t pos) const { return layout_.start_below(pos, mapped_segs_); }
 
+int64_t ExpertCache::seg_end_after(int64_t start) const {
+    const int64_t end = layout_.kept_after_shrink(start + 1, mapped_segs_);
+    return end < 0 ? mapped_bytes() : end;
+}
+
 bool ExpertCache::shrink(int64_t keep_bytes, std::string& err) {
     if (segs_.empty()) {
         err = "the expert cache is not segmented (the engine needs --vram-elastic)";

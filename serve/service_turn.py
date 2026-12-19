@@ -8,13 +8,16 @@ class ServiceTurn:
     """Service's queue: where a request waits until the engine is its own."""
 
     def _vram_gate(self, cancel):
-        """A request waits here while a resize is queued, with keep-alives; False when it was cancelled."""
+        """A request waits here while a resize is queued, or the ear is to load or unload, with keep-alives; False when it
+        was cancelled."""
+        def clear():
+            return self.vram_queued is None and not self.sounds.moving
         while True:
             with self.vram_cv:
-                if self.vram_queued is None:
+                if clear():
                     return True
                 self.vram_cv.wait(timeout=QUEUE_BEAT_S)
-                if self.vram_queued is None:
+                if clear():
                     return True
             if cancel.is_set():
                 return False
