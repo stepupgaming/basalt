@@ -13,7 +13,7 @@ permissions:
 
 env:
   CUDA_VERSION: "13.0.2"
-  TAG: v0.9.0-audio
+  TAG: v0.9.1-audio
 
 jobs:
   build:
