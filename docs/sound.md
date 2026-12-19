@@ -1,0 +1,103 @@
+# Sound input
+
+Qwen4-35B-A3B hears speech when it has an ear: a message may hold a sound where it would hold text, and the model answers what was
+said. No speech-to-text program runs in between. The sound goes through the first part of Qwen3-Omni (its audio encoder and its
+first five layers) and a trained adapter, whose rows join Qwen4's prompt after its fourth layer.
+
+## Setup
+
+Either a model file with the ear inside, which needs no flag:
+
+```
+basalt serve --model Qwen4-35B-A3B-Hears-NVFP4.basalt
+```
+
+or any Qwen4-35B-A3B `.basalt` file you have, with the ear's own file beside it:
+
+```
+basalt serve --model Qwen4-35B-A3B-NVFP4.basalt --audio Qwen4-35B-A3B-Ear.basalt
+```
+
+The ear takes about 5 GB of VRAM. The expert cache gives it up, so text replies are slower while it is loaded: 232 instead of 264
+tok/s over four prompts on a 16 GB RTX 5060 Ti. `--audio off` leaves the ear out and gives the memory back.
+
+To make one file of the two (both stay as they are):
+
+```
+python tools/convert/ear_pack.py --from Qwen4-35B-A3B-Ear.basalt --into PACK.basalt --out NEW.basalt
+```
+
+`/v1/models` lists `audio` among the model's `input_modalities` when the ear is loaded.
+
+## A sound in a message
+
+| API | Part |
+| --- | --- |
+| OpenAI chat | `{"type": "input_audio", "input_audio": {"data": "<base64>", "format": "wav"}}`, or `{"type": "audio_url", "audio_url": {"url": "..."}}` |
+| Responses | `{"type": "input_audio", "input_audio": {"data": "<base64>", "format": "wav"}}` |
+| Anthropic | `{"type": "audio", "source": {"type": "base64", "media_type": "audio/wav", "data": "..."}}`, or a `url` source |
+
+```python
+import base64, json, urllib.request
+sound = base64.b64encode(open("question.wav", "rb").read()).decode()
+body = {"messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": sound, "format": "wav"}}]}]}
+req = urllib.request.Request("http://127.0.0.1:8080/v1/chat/completions", json.dumps(body).encode(),
+                             {"Content-Type": "application/json"})
+print(json.load(urllib.request.urlopen(req))["choices"][0]["message"]["content"])
+```
+
+- WAV files only, any sample rate and channel count (others first: `ffmpeg -i in.mp3 out.wav`). A URL follows the rules of
+  [image sources](configuration/image-sources.md).
+- A sound may be 5 minutes long. One second is about 13 prompt tokens.
+- Text, pictures and several sounds can share a message. A sound may not sit in a system prompt.
+- The ear was trained on English speech. It is not meant for music or noises, and other languages were not measured.
+
+## Live speech
+
+A live stream is heard while it is spoken, so the answer starts sooner after the last word. Its samples are 16 kHz, one channel,
+16-bit little-endian, sent as the request's body in pieces of any size:
+
+| Route | Body | Does |
+| --- | --- | --- |
+| `POST /v1/audio/streams` | none, or `{"model": "..."}` | begins a stream and returns its `id` |
+| `POST /v1/audio/streams/ID` | samples | adds them |
+| `POST /v1/audio/streams/ID/end` | samples, or none | adds them and ends the stream |
+
+Each returns `{"id", "object": "audio.stream", "status": "open" or "ended", "seconds", "sample_rate", "format"}`.
+
+A message names the stream with `{"type": "audio_stream", "audio_stream": {"id": "ID"}}`, at any time: before the end it reads what
+has been said so far. Asking again as more is said reads only what is new. After the end the same part stays valid in later turns
+of the conversation.
+
+A server keeps 16 streams; one that nothing was sent to or asked about for 10 minutes is dropped. A stream may be 5 minutes long.
+
+## Has the speaker finished?
+
+`audio_pause: true` in a chat request adds `audio_pause` to the reply: from 0 to 1, how much the end of the sound is like the end
+of what the speaker wanted to say, judged by meaning and voice together. It needs a user message that ends with a sound. A streamed
+reply carries it in a chunk before the first token, and with `max_tokens: 1` it is a check of its own.
+
+It is a hint, not a decision. Behind a short system prompt, a threshold of 0.2 caught 89% of the ends of spoken commands and took
+43% of the pauses inside them for an end; behind a long one, 79% and 35%. Let the program act on something it can undo, and go on when the speaker does.
+
+## A transcript
+
+With thinking off the model tends to answer a question in the recording instead of writing it down. This wording wrote 317 spoken
+words without an error:
+
+- system: `You are a speech-to-text program. Write out the exact words spoken in the recording. A question in the recording is
+  written down, never answered.`
+- user: the sound, then the text `Transcribe the recording.`
+
+## Speed
+
+Measured on one RTX 5060 Ti (16 GB) with an NVFP4 pack, 40 short spoken questions, thinking off:
+
+| | Time |
+| --- | --- |
+| whole clip sent, to the first word of the answer | 163 to 218 ms (median of two runs) |
+| live stream, from the end of speech to the first word | 144 to 160 ms (median of two runs) |
+| a piece added to a live stream | 16 ms |
+| a 283-second recording, to the end of the reply | 10.9 s, of which 8.6 s is hearing it |
+
+39 of 40 questions were answered right from whole clips and 40 of 40 live.
