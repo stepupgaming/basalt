@@ -182,6 +182,8 @@ public:
     /// start when `pos` is the mapped end), or -1 when there is none.  The same `layout_.off[i] < pos` rule
     /// `shrink` selects with.  Read-only.
     int64_t seg_start_below(int64_t pos) const;
+    /// The end of the mapped segment that starts at `start` (the mapped end when none does).
+    int64_t seg_end_after(int64_t start) const;
     /// Maps segments again up to `want_bytes` (rounded DOWN to a segment, at most the arena; the last, shorter
     /// segment only when `want_bytes` covers the arena).  Stops at the first segment the driver cannot back (false,
     /// `err`: what was mapped by then stays).  The new slots are empty until the caller fills them.

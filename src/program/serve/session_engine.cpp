@@ -110,13 +110,16 @@ int SessionRuntime::init_after_input() {
         basalt::log::error("basalt serve", "this model does not take the ear's rows (%d values after layer %d)", o.audio->width(), o.audio->layer());
         return 1;
     }
+    if (std::string e; o.audio != nullptr && !o.audio->loaded() && !ear_command(true, e))
+        basalt::log::warn("basalt serve", "sound input: %s; the next sound tries again", e.c_str());
     note_free_vram();
     start_guard();
     // whether the in-engine encoder reads video: FFmpeg found, for a model that reads the shared patches
     if (o.vision_in_engine && sessions_[0]->reads_patches()) std::printf("%s\n", basalt::vision::video_line().c_str());
     std::printf("INFO %s%s%s\n", (identity_words() + sessions_[0]->info_words()).c_str(),
                 sessions_[0]->prefill_yieldable() ? " prefill_yield_media=1 media_cache=1" : " media_cache=1",
-                o.audio == nullptr ? "" : o.audio->has_pause() ? " audio=1 audio_pause=1" : " audio=1");
+                o.audio == nullptr ? "" : (std::string(" audio=1 audio_loaded=") + (o.audio->loaded() ? "1" : "0") +
+                                           (o.audio->has_pause() ? " audio_pause=1" : "")).c_str());
     kv_ceiling_note();
     std::printf("READY %lld stop\n", (long long) o.max_context);
     std::fflush(stdout);
@@ -183,6 +186,44 @@ void SessionRuntime::sleep_command(bool down, std::string& e, std::string& reply
         return;
     }
     model_reply(-1, slots, &reply);
+}
+
+// The ear's weights onto the GPU or off it, between requests. The model makes room before a load and takes the room again
+// after an unload, as far as it can.
+bool SessionRuntime::ear_command(bool load, std::string& e) {
+    if (o.audio->loaded() == load) return true;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto free_now = [] {
+        size_t free_b = 0, total_b = 0;
+        basalt::core::gpu_mem_info(&free_b, &total_b);
+        return free_b;
+    };
+    const auto take_back = [&] {
+        if (const basalt::model::Result r = session().lend_vram(0); !r.ok())
+            basalt::log::warn("basalt serve", "the ear's VRAM was not taken back: %s", r.message.c_str());
+    };
+    size_t moved = 0;
+    if (load) {
+        const size_t need = o.audio->room_bytes();
+        const basalt::model::Result r = session().lend_vram((int64_t) (need >> 20) + 1);
+        const size_t have = free_now();
+        bool ok = r.ok() && have >= need;
+        if (!r.ok()) e = "no room for the ear: " + r.message;
+        else if (!ok) e = "the ear needs " + std::to_string(need >> 20) + " MiB of VRAM and " + std::to_string(have >> 20) + " are free";
+        else ok = o.audio->load(e);
+        if (!ok) { take_back(); return false; }
+        moved = o.audio->device_bytes();
+    } else {
+        const size_t before = free_now();
+        moved = o.audio->device_bytes();
+        o.audio->unload();
+        // Windows gives freed VRAM back a little later
+        for (int i = 0; i < 50 && free_now() < before + moved / 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        take_back();
+    }
+    basalt::log::info("basalt serve", "sound input: the ear %s %.2f GB of VRAM, in %.1f s", load ? "takes" : "gave back", moved / 1e9,
+                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    return true;
 }
 
 int run_session(CommonOptions& o, basalt::core::ModelFile& file, const basalt::model::ModelAdapter& adapter,

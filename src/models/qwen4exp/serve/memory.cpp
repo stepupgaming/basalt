@@ -95,7 +95,7 @@ bool Engine::home_given_up(int64_t live, std::string& e) {
 
 // `for_sleep` (SLEEP and WAKE): the cache goes to its smallest size and comes back to the same placement, with no
 // request between the two, so neither --vram-elastic (any segmented cache does) nor a peer card's tier stands in
-// the way
+// the way.  lend_vram() asks the same way for the size it needs
 bool Engine::vram_command(const std::string& cmd, std::string& e, bool for_sleep, std::string* reply,
                           const std::function<bool(std::string&)>& before_reclaim) {
     // `VRAM` alone: the reserve the engine started with (--vram-reserve-mib)
@@ -275,7 +275,7 @@ bool Engine::vram_command(const std::string& cmd, std::string& e, bool for_sleep
     relend();
     basalt::core::gpu_mem_info(&free_b, &total_b);
     // a SLEEP asks for all the cache can give: the reserve it passes for that is no figure to print
-    const std::string asked = for_sleep && !bare ? std::string("VRAM given back for the sleep")
+    const std::string asked = for_sleep && !bare && reserve >= 1ll << 30 ? std::string("VRAM given back for the sleep")
                                                  : "VRAM " + std::to_string(reserve) + " MiB kept free";
     basalt::log::info("basalt serve", "%s: the expert cache %lld -> %lld of %lld slots "
                          "(%.2f of %.2f GiB), %lld MiB free now, prompt chunk %lld, in %.0f ms%s",
@@ -305,7 +305,7 @@ int Engine::init_memory() {
         int64_t n_top = 0;
         const uint64_t add = src.top_up(stages.empty() ? profile : profile_all, [&](int32_t l, int32_t e) {
             return host_res[(size_t) l * g.n_expert + (size_t) e] >= 0 || (peer.valid() && peer.has(l, e));
-        }, o.resident_pin, n_top);
+        }, o.resident_pin, n_top, o.lend_ram);
         if (add > 0) {
             basalt::platform::watch_resident_ram(true, src.resident_bytes() + add);
             basalt::log::info("basalt generate", "RAM top-up: +%.2f GiB, %lld experts (total %.2f GiB)",

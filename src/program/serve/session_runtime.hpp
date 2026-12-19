@@ -86,6 +86,7 @@ public:
     basalt::model::ModelSession& slot_session(int b) override { return *sessions_[(size_t) b]; }
     bool vram_command(const std::string& cmd, std::string& e, bool, std::string* reply) override;
     void sleep_command(bool down, std::string& e, std::string& reply) override;
+    bool ear_command(bool load, std::string& e) override;
     Flow run_request() override;
     void enc_command(const std::string& cmd) override;
     MediaCache<Block> media_cache;

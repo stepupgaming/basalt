@@ -1,12 +1,14 @@
 """Loading and unloading the model, the VRAM reserve, parking, sleep and wake."""
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import subprocess
 import threading
 import time
 
 from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBusy, WakeBlocked
+from serve.engine.sound import NO_EAR, SLOTS_BUSY
 from serve.util import vram
 from serve.api.grammar import grammar_spec, unenforced
 from serve.config import more_samplers_on
@@ -184,6 +186,47 @@ class ServiceLoad:
             self.fifo.release()
         if got != which:
             raise ValueError(f"the engine runs variant {got}, not {which}")
+
+    def set_ear(self, on: bool, wait: float = 60.0) -> str:
+        """POST /v1/audio/load and /v1/audio/unload: the ear's weights onto the GPU or off it, between requests. Off, the
+        model gets the VRAM back; the next new sound loads it again. "busy" when the running reply outlasted `wait`."""
+        if not self.audio_on():
+            raise ValueError(NO_EAR)
+        if not self.fifo.acquire(timeout=wait):
+            return "busy"
+        try:
+            if on:
+                self.ensure_loaded()
+            if self.loaded():
+                if getattr(self.engine, "asleep", False) is True:
+                    raise ValueError("the model is asleep: wake it first")
+                self.sounds.switch(on, wait)
+        except ValueError as e:
+            if SLOTS_BUSY in str(e):
+                return "busy"
+            raise
+        finally:
+            self.fifo.release()
+        return "loaded" if on else "unloaded"
+
+    def wake_ear(self) -> None:
+        """Someone begins to speak: an unloaded ear loads beside the pushes, which keep their samples until it is there. A
+        failure is the next request's to say."""
+        if self.loaded() and not self.sounds.loaded():
+            def load():
+                with contextlib.suppress(ValueError, EngineDied, EngineStuck, GpuBusy):
+                    self.set_ear(True)
+            threading.Thread(target=load, daemon=True).start()
+
+    def _ear_moved(self) -> None:
+        """The engine is back at its starting reserve: a POST /v1/vram since then applies again."""
+        if self.vram_reserve is not None and hasattr(self.engine, "vram"):
+            try:
+                self.engine.vram(self.vram_reserve)
+            except (ValueError, EngineDied) as e:
+                print(f"[server] warning: VRAM reserve of {self.vram_reserve} MiB not applied ({e})", flush=True)
+        with self.vram_cv:
+            self.vram_cv.notify_all()
 
     def vram(self, reserve_mib: int | None) -> dict:
         """POST /v1/vram: keep `reserve_mib` of VRAM free (None: the starting reserve). Applied now when no request

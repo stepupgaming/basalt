@@ -152,6 +152,8 @@ public:
     /// SLEEP (`down`) or WAKE: the model gives its VRAM back, or takes it again. `reply` gets the VRAM line that
     /// answers the command; it is not written here, so the caller can send it as the last thing a SLEEP does.
     virtual void sleep_command(bool down, std::string& e, std::string& reply) = 0;
+    /// AUDIO LOAD or AUDIO UNLOAD: the ear's weights onto the GPU or off it.
+    virtual bool ear_command(bool load, std::string& e) { (void) load; e = "this model has no ear"; return false; }
     virtual Flow run_request() = 0;
     virtual void solo_draft_back(bool) {}
     /// Whether a capture or a read of `need` bytes of RAM may go ahead: only while the RAM guard reads its level as ok,

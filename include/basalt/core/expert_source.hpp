@@ -388,9 +388,10 @@ public:
     /// After loading, before any reader runs: keeps more experts in RAM, in a second region placed after the first
     /// in the offset space, hottest first (`rank`) as far as ram_tier_room of the available RAM and the reserve allows,
     /// less the file cache's floor (set_file_cache) while experts stay in the file.
-    /// `skip(l, e)` names experts a GPU holds.  Returns the bytes added (0: nothing done); `count` gets the experts.
+    /// `skip(l, e)` names experts a GPU holds; `keep_free` stays free beside the reserve.  Returns the bytes added (0:
+    /// nothing done); `count` gets the experts.
     uint64_t top_up(const std::vector<std::pair<int32_t, int32_t>>& rank,
-                    const std::function<bool(int32_t, int32_t)>& skip, bool pin, int64_t& count);
+                    const std::function<bool(int32_t, int32_t)>& skip, bool pin, int64_t& count, uint64_t keep_free = 0);
     // ---- RAM homes for the experts a shrinking VRAM cache gives up (--vram-elastic in the resident mode).  The
     // caller asks for homes (`homes_take`: one region, refused with `err` when the RAM budget cannot hold it), copies
     // each expert from its slot into `dst[k]`, waits for the copies, and calls `homes_commit`: the experts are then

@@ -271,8 +271,22 @@ Flow Runtime::dispatch() {
     }
     if (line.rfind("AUDIO ", 0) == 0) {   // sound for later prompts (program/audio_input.hpp), between requests and windows
         const BusyScope busy_scope("audio");
-        std::printf("%s\n", audio::input_command(o.audio, line).c_str());
+        const bool load = line == "AUDIO LOAD";
+        if (o.audio == nullptr || (!load && line != "AUDIO UNLOAD")) {
+            std::printf("%s\n", audio::input_command(o.audio, line).c_str());
+            std::fflush(stdout);
+            return Flow::next;
+        }
+        std::string e;
+        if (batch_on()) e = "not while batch slots are decoding";
+        else {
+            shed_park_pool();
+            (void) ear_command(load, e);
+        }
+        if (e.empty()) std::printf("AUDIO OK %s 0 0\n", load ? "loaded" : "unloaded");
+        else std::printf("AUDIO ERR %s\n", e.c_str());
         std::fflush(stdout);
+        stats_tick(true);   // the cards' expert slots moved
         return Flow::next;
     }
     if (line.rfind("VRAM", 0) == 0) {   // between requests, not a request

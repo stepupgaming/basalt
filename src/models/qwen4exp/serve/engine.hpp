@@ -756,6 +756,7 @@ private:
     bool window_parts(basalt::core::WindowParts& p) const;
     bool sleep_cache(bool down, int64_t& slots, std::string& e);
     bool vram_reserve(int64_t mib, int64_t& slots, std::string& e);
+    bool lend_vram(int64_t mib, std::string& e);
     basalt::program::serve::LookupCounts lookup_counts_now() { return lookup_counts(); }
     std::vector<basalt::model::ModelSession::CardExperts> cards_experts();
     std::string info_words();

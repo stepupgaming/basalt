@@ -20,6 +20,7 @@ namespace {
 constexpr size_t kEarWidth = 2048;
 constexpr size_t kCacheBytes = 256ull << 20;   // about 20 minutes of sound
 constexpr size_t kReads = 16;
+constexpr size_t kWorkBytes = 384ull << 20;    // the ear's and the adapter's buffers, beside their weights
 using Clock = std::chrono::steady_clock;
 
 uint64_t hash_of(const std::vector<float>& v) {
@@ -72,8 +73,10 @@ bool read_pause(const core::FileRange& f, int width, std::vector<float>& w, floa
 }  // namespace
 
 struct Input::Impl {
-    Ear ear;
-    Adapter adapter;
+    Sources files;
+    std::unique_ptr<Ear> ear;           // null while unloaded, as the adapter
+    std::unique_ptr<Adapter> adapter;
+    int width = 0, layer = 0;           // the adapter's, known without its weights
     int device = 0, n_embd = 0, lanes = 1;
     std::vector<float> pause_w;
     float pause_bias = 0;
@@ -102,36 +105,63 @@ struct Input::Impl {
     }
     bool adapt(std::vector<uint16_t>& states, std::vector<uint16_t>& out, std::string& err) {
         const int n = (int) (states.size() / kEarWidth);
-        out.resize((size_t) n * adapter.out());
-        return n == 0 || adapter.run(states.data(), n, out.data(), err);
+        out.resize((size_t) n * width);
+        return n == 0 || adapter->run(states.data(), n, out.data(), err);
+    }
+    bool ready(std::string& err) const {
+        if (ear) return true;
+        err = "the ear is not loaded";
+        return false;
     }
 };
 
 Input::Input() : p_(std::make_unique<Impl>()) {}
 Input::~Input() = default;
-size_t Input::device_bytes() const { return p_->ear.device_bytes() + p_->adapter.device_bytes(); }
-int Input::width() const { return p_->adapter.out(); }
-int Input::layer() const { return p_->adapter.layer(); }
+bool Input::loaded() const { return p_->ear != nullptr; }
+size_t Input::device_bytes() const { return loaded() ? p_->ear->device_bytes() + p_->adapter->device_bytes() : 0; }
+size_t Input::room_bytes() const { return (size_t) (p_->files.ear.size() + p_->files.adapter.size()) + kWorkBytes; }
+int Input::width() const { return p_->width; }
+int Input::layer() const { return p_->layer; }
 bool Input::has_pause() const { return p_->pause_layer >= 0; }
 int Input::pause_layer() const { return p_->pause_layer; }
 
-bool Input::load(const Sources& s, int n_embd, int lanes, std::string& err) {
+bool Input::open(const Sources& s, int n_embd, int lanes, std::string& err) {
     Impl& P = *p_;
     if (s.ear.empty() || s.adapter.empty()) {
         err = s.ear.empty() ? "the audio adapter has no ear beside it" : "the audio ear has no adapter beside it";
         return false;
     }
     if (cudaGetDevice(&P.device) != cudaSuccess) { err = "no current GPU"; return false; }
+    P.files = s;
     P.n_embd = n_embd;
     P.lanes = lanes;
-    if (!P.adapter.init(s.adapter, err)) return false;
-    if (P.adapter.out() != n_embd * lanes) {
-        err = "the audio adapter writes rows of " + std::to_string(P.adapter.out()) + " values, this model's residual has " +
+    if (!Adapter::shape(s.adapter, P.width, P.layer, err)) return false;
+    if (P.width != n_embd * lanes) {
+        err = "the audio adapter writes rows of " + std::to_string(P.width) + " values, this model's residual has " +
               std::to_string(n_embd * lanes);
         return false;
     }
-    if (!s.pause.empty() && !read_pause(s.pause, n_embd, P.pause_w, P.pause_bias, P.pause_layer, err)) return false;
-    return P.ear.init(s.ear, err);
+    return s.pause.empty() || read_pause(s.pause, n_embd, P.pause_w, P.pause_bias, P.pause_layer, err);
+}
+
+bool Input::load(std::string& err) {
+    Impl& P = *p_;
+    if (P.ear) return true;
+    const core::OnDevice on(P.device);
+    auto ear = std::make_unique<Ear>();
+    auto adapter = std::make_unique<Adapter>();
+    if (!adapter->init(P.files.adapter, err) || !ear->init(P.files.ear, err)) return false;
+    P.ear = std::move(ear);
+    P.adapter = std::move(adapter);
+    return true;
+}
+
+void Input::unload() {
+    Impl& P = *p_;
+    const core::OnDevice on(P.device);
+    P.open = false;
+    P.ear.reset();
+    P.adapter.reset();
 }
 
 bool sources(const std::string& flag, const core::ModelSources& model, Input::Sources& out, std::string& err) {
@@ -162,10 +192,11 @@ bool Input::clip(const std::vector<float>& pcm, std::string& handle, int& rows, 
             rows = it->rows();
             return true;
         }
+    if (!P.ready(err)) return false;
     std::vector<float> enc;
     std::vector<int> per_second;
     std::vector<uint16_t> states, out;
-    if (!P.ear.encode(pcm, enc, per_second, err) || !P.ear.states(enc.data(), (int) (enc.size() / kEarWidth), states, err) ||
+    if (!P.ear->encode(pcm, enc, per_second, err) || !P.ear->states(enc.data(), (int) (enc.size() / kEarWidth), states, err) ||
         !P.adapt(states, out, err)) return false;
     s.settled = rows = (int) (states.size() / kEarWidth);
     s.settled_rows = std::make_shared<const std::vector<uint16_t>>(std::move(out));
@@ -175,11 +206,12 @@ bool Input::clip(const std::vector<float>& pcm, std::string& handle, int& rows, 
 
 bool Input::stream_begin(std::string& err) {
     Impl& P = *p_;
+    if (!P.ready(err)) return false;
     P.live = {};
     P.live.key = new_key();
     P.live_rows.reset();
     const core::OnDevice on(P.device);
-    P.open = P.ear.stream_begin(err);
+    P.open = P.ear->stream_begin(err);
     P.clean = false;
     return P.open;
 }
@@ -191,7 +223,7 @@ bool Input::stream_push(const std::vector<float>& pcm, int& rows, std::string& e
     if (!P.open) { err = "no open stream"; return false; }
     const core::OnDevice on(P.device);
     std::vector<uint16_t> states, out;
-    if (!P.ear.stream_push(pcm.data(), pcm.size(), false, states, err) || !P.adapt(states, out, err)) return false;
+    if (!P.ear->stream_push(pcm.data(), pcm.size(), false, states, err) || !P.adapt(states, out, err)) return false;
     if (!pcm.empty()) {
         P.live.tail = 0;
         P.live.tail_rows.reset();
@@ -201,13 +233,13 @@ bool Input::stream_push(const std::vector<float>& pcm, int& rows, std::string& e
         const size_t have = P.live_rows ? P.live_rows->size() : 0;
         if (!P.live_rows || have + out.size() > P.live_rows->capacity()) {
             auto more = std::make_shared<std::vector<uint16_t>>();
-            more->reserve(std::max(2 * (have + out.size()), (size_t) 256 * P.adapter.out()));
+            more->reserve(std::max(2 * (have + out.size()), (size_t) 256 * P.width));
             if (P.live_rows) more->insert(more->end(), P.live_rows->begin(), P.live_rows->end());
             P.live_rows = std::move(more);
         }
         P.live_rows->insert(P.live_rows->end(), out.begin(), out.end());
         P.live.settled_rows = P.live_rows;
-        P.live.settled = (int) (P.live_rows->size() / (size_t) P.adapter.out());
+        P.live.settled = (int) (P.live_rows->size() / (size_t) P.width);
     }
     rows = P.live.rows();
     return true;
@@ -219,7 +251,7 @@ bool Input::stream_peek(std::string& handle, int& rows, std::string& err) {
     if (!P.clean) {
         const core::OnDevice on(P.device);
         std::vector<uint16_t> states, out;
-        if (!P.ear.stream_peek(states, err) || !P.adapt(states, out, err)) return false;
+        if (!P.ear->stream_peek(states, err) || !P.adapt(states, out, err)) return false;
         P.live.tail = (int) (states.size() / kEarWidth);
         P.live.tail_rows = std::make_shared<const std::vector<uint16_t>>(std::move(out));
         P.live.tail_key = new_key();
@@ -300,7 +332,7 @@ std::string input_command(Input* in, const std::string& line) {
     else if (word == "PUSH") ok = in->stream_push(pcm, rows, err);
     else if (word == "PEEK") ok = in->stream_peek(handle, rows, err);
     else if (word == "END") ok = in->stream_end(rows, err);
-    else err = "expected: AUDIO CLIP|BEGIN|PUSH|PEEK|END";
+    else err = "expected: AUDIO CLIP|BEGIN|PUSH|PEEK|END|LOAD|UNLOAD";
     if (!ok) return "AUDIO ERR " + err;
     if (handle.empty()) handle = in->stream_handle();
     char ms[32];

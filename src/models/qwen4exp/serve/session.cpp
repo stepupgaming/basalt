@@ -869,6 +869,12 @@ Result Session::set_vram_reserve(int64_t mib, int64_t& expert_slots) {
     return {};
 }
 
+Result Session::lend_vram(int64_t mib) {
+    std::string err;
+    if (!e_.lend_vram(mib, err)) return {Status::Error, err};
+    return {};
+}
+
 Session::ExpertCounts Session::expert_counts() const {
     const basalt::program::serve::LookupCounts c = e_.lookup_counts_now();
     ExpertCounts o;

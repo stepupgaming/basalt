@@ -7,8 +7,10 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/device.hpp"
+#include "basalt/core/elastic_kv.hpp"
 #include "basalt/core/prompt_stage.hpp"
 #include "basalt/core/shipped_profiles.hpp"
+#include "basalt/core/vmm.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -57,16 +59,25 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             } catch (const std::exception& e) {
                 return fatal_start_error(o.model + ": " + e.what());
             }
-            // the ear loads before anything else is sized, so the expert cache and the pools fit themselves around it
+            // Sound input. Where the expert cache can change size, the model is laid out as if alone and the ear takes
+            // its VRAM from the cache once the session is up, which can be undone and done again (AUDIO LOAD, AUDIO
+            // UNLOAD). Elsewhere the ear loads here, so the cache and the pools fit themselves around it.
             program::audio::Input::Sources heard;
             if (std::string aerr; o.serve && !program::audio::sources(o.audio_file, srcs, heard, aerr))
                 return fatal_start_error(aerr);
             if (!heard.empty()) {
                 std::string aerr;
-                if (!ear.load(heard, (int) gm.n_embd, basalt::kernels::NG_HC, aerr)) return fatal_start_error(aerr);
+                if (!ear.open(heard, (int) gm.n_embd, basalt::kernels::NG_HC, aerr)) return fatal_start_error(aerr);
                 o.audio = &ear;
-                basalt::log::info("basalt generate", "sound input: the ear takes %.2f GB of VRAM%s", ear.device_bytes() / 1e9,
-                                  ear.has_pause() ? ", with its pause detector" : "");
+                if (o.gpus.mode == program::GpuMode::One && !gm.dense() && basalt::core::vmm::supported()) {
+                    const int64_t base = o.batch > 0 ? basalt::core::kElasticKvBaseBatch : basalt::core::kElasticKvBase;
+                    if (o.kv_resident != 0 || o.max_context <= base) o.vram_elastic = true;   // no elastic KV to segment the cache
+                    o.lend_ram = ear.room_bytes() + (1ull << 30);   // the cache lends whole segments, up to 1 GiB each
+                } else if (!ear.load(aerr)) {
+                    return fatal_start_error(aerr);
+                } else {
+                    basalt::log::info("basalt generate", "sound input: the ear takes %.2f GB of VRAM", ear.device_bytes() / 1e9);
+                }
             }
             dense_pack = gm.dense();
             a3b_pack = shape_of(gm) == kA3bShape;
