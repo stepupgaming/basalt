@@ -76,11 +76,12 @@ void dump_common(const CommonOptions& o) {
     put("diag_serial_prompt", o.diag_serial_prompt); put("diag_logits", o.diag_logits); put("diag_batch_check", o.diag_batch_check);
     put("diag_gpu_check", o.diag_gpu_check); put("diag_gpu_same", o.diag_gpu_same); put("diag_gpu_trace", o.diag_gpu_trace);
     put("diag_gpu_ref", o.diag_gpu_ref); put("images", o.images); put("image_at", o.image_at);
-    put("image_pad_given", o.image_pad_given); put("image_pad_id", o.image_pad_id); put("video_pad_id", o.video_pad_id);
+    put("image_pad_given", o.image_pad_given); put("image_pad_id", o.image_pad_id); put("video_pad_id", o.video_pad_id); put("audio_pad_id", o.audio_pad_id);
     put("serve", o.serve); put("generates", o.generates); put("vision", o.vision);
     put("vision_in_engine", o.vision_in_engine); put("prompt_cache", o.prompt_cache); put("checkpoint_pool_mib", o.checkpoint_pool_mib);
     put("conversation_cache_prefault_mib", o.conversation_cache_prefault_mib); put("conversation_cache_mib", o.conversation_cache_mib); put("conversation_cache_slots", o.conversation_cache_slots);
     put("conversation_cache_min_free_mib", o.conversation_cache_min_free_mib); put("conversation_cache_min_tokens", o.conversation_cache_min_tokens); put("conversation_cache_disk_min_tokens", o.conversation_cache_disk_min_tokens);
+    put("audio_file", o.audio_file);
     put("conversation_cache_dir", o.conversation_cache_dir); put("conversation_cache_disk_mib", o.conversation_cache_disk_mib); put("conversation_cache_disk_queue_mib", o.conversation_cache_disk_queue_mib);
     put("conversation_cache_eviction", o.conversation_cache_eviction); put("prompt_cache_root", o.prompt_cache_root); put("turn_token", o.turn_token);
     put("turn_token_given", o.turn_token_given); put("reply_role_token", o.reply_role_token); put("system_role_token", o.system_role_token);

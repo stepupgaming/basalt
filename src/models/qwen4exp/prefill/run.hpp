@@ -84,6 +84,7 @@ struct Prefill::Run::Chunk {
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(int64_t l);
+    bool edit_residual(int64_t l);
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
     bool moe(int64_t l, const core::LayerView& v);

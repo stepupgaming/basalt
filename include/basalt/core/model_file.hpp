@@ -132,6 +132,8 @@ struct ModelSources {
     FileRange dmtp;      ///< the DMTP block drafter's safetensors, stored whole (meta.dmtp maps it)
     /// The vision projector GGUF (`vision/mmproj`), opened in place by the image encoders.
     FileRange vision;
+    /// Sound input (program/audio_input.hpp): the ear's safetensors, its adapter and the pause detector.
+    FileRange audio_ear, audio_adapter, audio_pause;
     /// The file that serves the source GGUF tensors and metadata when they come from a .basalt (`--model`; the part that
     /// holds the `gguf` section is mapped for it), else empty.
     std::string model_path;

@@ -14,6 +14,8 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/program/gpu_select.hpp"
 
+namespace basalt::program::audio { class Input; }
+
 namespace basalt::program {
 
 /// The context of every model without --max-context.
@@ -161,6 +163,9 @@ struct CommonOptions {
     bool image_pad_given = false;
     int64_t image_pad_id = model::flag_default::image_pad_id;   ///< --image-pad-id: the prompt token that stands for a picture's rows (--serve)
     int64_t video_pad_id = -1;             ///< the token that stands for a video group's rows: the pack's own, -1 for none
+    int64_t audio_pad_id = -1;             ///< the token that stands for a row of sound: the pack's own, -1 for none
+    /// --serve takes sound (program/audio_input.hpp): the ear the start loaded, null for none.
+    audio::Input* audio = nullptr;
     /// Stay resident and take requests on stdin (see the --serve block in main).
     bool serve = false;
     bool generates = true;             ///< false: this run produces no tokens (a model flag says so)
@@ -190,6 +195,7 @@ struct CommonOptions {
     /// --serve: the folder of the disk tier (the server names one inside the model cache folder): a conversation
     /// that leaves the session or the RAM cache, and every one the process holds when it ends, is written there and
     /// read back when a prompt starts with it, after a restart too (conversation_store.hpp)
+    std::string audio_file;                  ///< --audio: on, off or a file; empty: the model file's ear when it has one
     std::string conversation_cache_dir;
     /// byte budget of the disk tier, least recently used first; above 0 turns it on
     int64_t conversation_cache_disk_mib = model::flag_default::conversation_cache_disk_mib;

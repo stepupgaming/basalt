@@ -279,6 +279,11 @@ Flow SessionRequest::prompt_end() {
     rt_.session().admissions_follow(runtime_.admit_hold);
     rt_.session().end_prompt();
     rt_.session().admissions_follow(false);
+    if (!probe_.empty() && !cancelled) {
+        std::printf("PAUSE %.4f\n", runtime_.o.audio->pause(probe_));
+        std::fflush(stdout);
+        probe_.clear();
+    }
     return Flow::proceed;
 }
 

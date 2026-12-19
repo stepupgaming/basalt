@@ -242,6 +242,8 @@ int run_prompt_parts_test() {
         check(media_end_boundary(imgs, ids, 8, -1) == 40, "after-media anchor is the exact final pad edge");
         check(media_end_boundary(imgs, ids, 7, -1) == -1, "a missing pad run creates no after-media anchor");
         check(media_end_boundary(imgs, ids, 7, 8) == 40, "video pads use the same media edge");
+        check(media_end_boundary(imgs, ids, 7, -1, 8) == 40 && media_end_boundary(imgs, ids, 7, 6, 5) == -1,
+              "sound pads use the same media edge, and only when the model has them");
         check(media_end_boundary(std::vector<Image>{}, ids, 8, -1) == -1, "text has no media edge");
         check(media_end_boundary(std::vector<Image>{{30}}, ids, 8, -1) == 40, "a single image retains its media edge");
         check(media_end_boundary(std::vector<Image>{{-1}}, ids, 8, -1) == -1, "negative media starts are rejected");

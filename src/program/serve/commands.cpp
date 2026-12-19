@@ -2,6 +2,7 @@
 #include "park_due.hpp"
 #include "state.hpp"
 #include "basalt/core/variant_hook.hpp"
+#include "basalt/program/audio_input.hpp"
 #include "sleep_order.hpp"
 #include "trace_reply.hpp"
 #include "../cli/tokens.hpp"
@@ -266,6 +267,12 @@ Flow Runtime::dispatch() {
     if (line.rfind("BYIELD", 0) == 0) return Flow::next;   // for a prompt read that has ended meanwhile
     if (line.rfind("ENC ", 0) == 0 || line.rfind("ENCM ", 0) == 0 || line.rfind("ENCV ", 0) == 0) {   // the in-engine encoder, between requests and windows
         enc_command(line);
+        return Flow::next;
+    }
+    if (line.rfind("AUDIO ", 0) == 0) {   // sound for later prompts (program/audio_input.hpp), between requests and windows
+        const BusyScope busy_scope("audio");
+        std::printf("%s\n", audio::input_command(o.audio, line).c_str());
+        std::fflush(stdout);
         return Flow::next;
     }
     if (line.rfind("VRAM", 0) == 0) {   // between requests, not a request

@@ -157,6 +157,9 @@ no-capture.doc = {binary = "CLI", text = "Run layers directly, not as graphs. Ne
 vision.help = "--serve takes images and videos, encoded in this process (it reads the model\nfile's vision/mmproj in place): ENC and ENCV requests borrow expert-cache slots\nfor the encoder and give them back refilled"
 vision-external.help = "--serve takes images whose embeddings come from basalt-vision --model FILE\n(GENI requests)"
 vision-external.doc = {binary = "serve", default = "off", text = "The server takes images whose embeddings come from `basalt-vision --model FILE` (the server's `vision` with a GPU number starts it)."}
+audio.flag = {value = "on|off|FILE", type = "string", models = ["qwen4exp"]}
+audio.help = "--serve takes sound (AUDIO commands): an ear and its adapter stay on the main\nGPU beside the model (about 5 GB). Default: the model file's own when it has\none; FILE: another .basalt file that holds them; off: neither"
+audio.doc = {type = "`on`, `off` or file", default = "the model file's ear when it has one", text = "Qwen4-35B-A3B. Sound as prompt input. The ear takes about 5 GB of VRAM from the expert cache; `off` gives it back. [sound](../sound.md)"}
 no-prompt-skip.flag = {models = ["deepseek41"]}
 no-prompt-skip.help = "a model that stops far prompt rows short runs them through every layer: slower\nreads, the same math from the last prompt token on, another batch shape's rounding"
 no-prompt-skip.doc = {type = "switch", default = "off", text = "DeepSeek only. Run every row through every layer. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip)"}

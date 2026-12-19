@@ -35,6 +35,7 @@ public:
         return 2 * (int64_t) (w > 0 ? w : kBetweenRows);
     }
     bool prefill_mixed_images() const override { return !e_.mrope_host.empty(); }
+    bool takes_audio(int width, int layer) const override;
     int prefill_mixed_chunk_rows() const override { return (int) std::max<int64_t>(e_.o.prefill_chunk, 0); }
     basalt::model::Result prepare() override;
     void between_requests() override;

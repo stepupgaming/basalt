@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 
 #include "basalt/models/vram_reserve.hpp"
+#include "basalt/program/audio_input.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/cuda_cc.hpp"
@@ -34,6 +35,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     basalt::core::ModelFile model_file;
     bool dense_pack = false;   // no routed experts: none of the expert tiers, cache, pool or peers exist
     bool a3b_pack = false;     // Qwen4-35B-A3B's shape: its own default VRAM reserve
+    program::audio::Input ear;   // sound input (--audio), on the main GPU while the server runs
     {
         std::string merr;
         if (!model_file.open(o.model, merr) || !model_file.load_meta(merr) || !model_file.register_gguf_view(merr)) {
@@ -54,6 +56,17 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 if (embd != nullptr && embd->shape.size() == 2) n_vocab = (int64_t) embd->shape[1];
             } catch (const std::exception& e) {
                 return fatal_start_error(o.model + ": " + e.what());
+            }
+            // the ear loads before anything else is sized, so the expert cache and the pools fit themselves around it
+            program::audio::Input::Sources heard;
+            if (std::string aerr; o.serve && !program::audio::sources(o.audio_file, srcs, heard, aerr))
+                return fatal_start_error(aerr);
+            if (!heard.empty()) {
+                std::string aerr;
+                if (!ear.load(heard, (int) gm.n_embd, basalt::kernels::NG_HC, aerr)) return fatal_start_error(aerr);
+                o.audio = &ear;
+                basalt::log::info("basalt generate", "sound input: the ear takes %.2f GB of VRAM%s", ear.device_bytes() / 1e9,
+                                  ear.has_pause() ? ", with its pause detector" : "");
             }
             dense_pack = gm.dense();
             a3b_pack = shape_of(gm) == kA3bShape;

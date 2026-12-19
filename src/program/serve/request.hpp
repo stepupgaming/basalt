@@ -62,6 +62,9 @@ protected:
     long long req_score{};
     int req_score_top{};
     int req_clip{};
+    std::string req_audio_text{};   ///< audio=<handle>,...: the sounds of the prompt's runs of audio pads, in order (audio_input.hpp)
+    int req_pause{};                ///< pause=1: a PAUSE line with how likely the speaker is done, once the prompt is read
+    bool req_sound_tail{};          ///< the prompt's last sound is a live stream whose last rows may still change
     int req_logprobs{};   // logprobs=K: a P line ahead of every sent pick, with the K likeliest tokens (-1: off)
     std::vector<float> req_bias{};
     std::string emb_path{};
