@@ -7,7 +7,8 @@ from pathlib import Path
 from serve.engine.errors import EngineStarting, ModelBusy
 from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
-from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
+from serve.engine.image_source import AUDIO as AUDIO_KIND, USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, load_image
+from serve.engine.sound import NO_EAR, Request as SoundRequest, read_wav
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
 
@@ -230,12 +231,48 @@ class ServicePrompt:
         if not state.startswith("on"):
             _refuse_images("this server cannot read video: " + state[4:].strip())
 
+    def audio_on(self) -> bool:
+        """Sound input works: the model's prompts have a place for it and its file, or --audio, brought an ear."""
+        return bool(self.dialect.audio_pad) and (self.sounds.available() if self.loaded() else self.has_ear)
+
+    def check_pause(self, sounds) -> None:
+        """Refuse an `audio_pause` this request or engine cannot answer."""
+        if sounds is None:
+            raise ValueError("audio_pause: the request has no sound")
+        if str((getattr(self.engine, "info", None) or {}).get("audio_pause")) != "1":
+            raise ValueError("audio_pause: this model's ear has no pause detector")
+
+    def _encode_sounds(self, items, image_access) -> list[int]:
+        """The request's sounds heard by the engine (self.embeddings.sounds); each one's rows."""
+        if not self.dialect.audio_pad:
+            _refuse_images("this model hears no sound")
+        for item in items:
+            if item["role"] in ("system", "tool"):
+                _refuse_images(f"a {'system prompt' if item['role'] == 'system' else 'tool result'} cannot hold a sound")
+        started = time.monotonic()
+        try:                                            # before the fifo: a slow source must not hold the turn
+            heard = [self.sounds.get(item["stream"]) if "stream" in item else
+                     read_wav(load_image(item["source"], image_access, kind=AUDIO_KIND)) for item in items]
+            with self.fifo:
+                self.ensure_loaded()
+                if not self.sounds.available():
+                    raise ValueError(NO_EAR)
+                request = SoundRequest(self.sounds, heard)
+                request.read()
+        except ValueError as e:
+            print(f"[server] error: {getattr(e, 'log_line', e)}", flush=True)
+            raise
+        self.embeddings.sounds = request
+        print(f"[server] sounds={len(items)} audio_tokens={sum(request.rows)} "
+              f"audio_ms={(time.monotonic() - started) * 1000:.1f}", flush=True)
+        return request.rows
+
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
         connection may name as an image; without one, the remote policy."""
-        self.embeddings.path = None
+        self.embeddings.path = self.embeddings.sounds = None
         kwargs = self.thinking_kwargs(kwargs)
         try:
             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
@@ -277,10 +314,11 @@ class ServicePrompt:
 
     def count_media_tokens(self, messages, tools, kwargs, force, image_access, media):
         """Count even an over-context prompt. No generation will consume the embeddings."""
-        self.embeddings.path = None
+        self.embeddings.path = self.embeddings.sounds = None
         try:
             return len(self._prompt_ids(messages, tools, self.thinking_kwargs(kwargs), force, image_access, media))
         finally:
+            self.embeddings.sounds = None
             if self.embeddings.path:
                 Path(self.embeddings.path).unlink(missing_ok=True)
                 self.embeddings.path = None
@@ -295,11 +333,15 @@ class ServicePrompt:
     def _prompt_ids(self, messages, tools, kwargs, force, image_access, media):
         images = [item["source"] for item in media if item["type"] == "image"]
         videos = [item for item in media if item["type"] == "video"]
+        sounds = [item for item in media if item["type"] == "audio"]
         if images:
             self._check_images(messages, images)
         if videos:
             self._check_videos(videos)
         results, spliced = [], None
+        rows = self._encode_sounds(sounds, image_access) if sounds else []
+        if sounds:
+            media = [item for item in media if item["type"] != "audio"]
         if media:
             results = self._encode_media(media, images, videos, image_access)
             # each video's marker becomes its groups' text before the prompt is tokenized
@@ -307,26 +349,32 @@ class ServicePrompt:
         ids = self.encode_prompt(messages, tools, kwargs, spliced, force)
         if images:
             ids = self._expand_images(ids, [r for r in results if isinstance(r, int)])
+        if sounds:
+            ids = self._expand_pads(ids, rows, self.dialect.audio_pad, self.dialect.audio_start, "sounds")
         return ids
 
     def _expand_images(self, ids: list[int], counts: list[int]) -> list[int]:
-        """Each image's pad expanded to one per image token; a pad not after <|vision_start|> is message text."""
-        pad = self.tok.encode(self.dialect.image_pad, parse_special=True)[0]
-        start = self.tok.encode(self.dialect.image_start, parse_special=True)[0] if self.dialect.image_start else None
-        literal = self.tok.encode(self.dialect.image_pad, parse_special=False)
+        return self._expand_pads(ids, counts, self.dialect.image_pad, self.dialect.image_start, "images")
+
+    def _expand_pads(self, ids: list[int], counts: list[int], pad_text: str, start_text: str, what: str) -> list[int]:
+        """Each image's (or sound's) pad expanded to one per token of it; a pad not after its start token is message text."""
+        pad = self.tok.encode(pad_text, parse_special=True)[0]
+        start = self.tok.encode(start_text, parse_special=True)[0] if start_text else None
+        literal = self.tok.encode(pad_text, parse_special=False)
         out, k = [], 0
         for j, t in enumerate(ids):
             if t == pad and (start is None or (j > 0 and ids[j - 1] == start)):
                 if k == len(counts):                    # more markers than images
-                    _refuse_images("the prompt and its images do not match")
-                out += self.dialect.image_ids(self.tok, pad, counts[k])
+                    _refuse_images(f"the prompt and its {what} do not match")
+                # a picture as its model writes it (some wrap its pads in markers); a sound is its run of pads
+                out += self.dialect.image_ids(self.tok, pad, counts[k]) if what == "images" else [pad] * counts[k]
                 k += 1
             elif t == pad:
                 out += literal
             else:
                 out.append(t)
         if k != len(counts):
-            _refuse_images("the prompt and its images do not match")
+            _refuse_images(f"the prompt and its {what} do not match")
         return out
 
     def _fit(self, ids, kwargs, max_new, force=None):

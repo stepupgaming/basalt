@@ -35,7 +35,7 @@ import time
 import uuid
 
 from serve.api.logprobs import MAX_TOP as MAX_TOP_LOGPROBS, REQUEST_KEY as LOGPROBS_KEY
-from serve.frontend import IMAGE_PARTS, VIDEO_PARTS, Event, _late_system_to_user, _parts_of, effort_kwargs, stable_tool_order
+from serve.frontend import AUDIO_PARTS, IMAGE_PARTS, VIDEO_PARTS, Event, _late_system_to_user, _parts_of, effort_kwargs, stable_tool_order
 
 ENCRYPTED_PREFIX = "basalt.r1:"                   # our own reasoning replay strings; others' are ignored
 COMPACTION_ITEMS = ("compaction", "context_compaction")
@@ -112,8 +112,10 @@ def _content(content, param):
                                      "this server keeps no files", f"{param}[{j}]", "unsupported_parameter")
             parts.append({**{k: part[k] for k in ("fps", "max_frames") if k in part},
                           "type": "input_video", "video_url": part["video_url"]})
+        elif kind in AUDIO_PARTS:
+            parts.append(part)
         else:
-            raise ResponsesError(f"content parts of type {kind!r} are not supported (text, images, videos and files are)",
+            raise ResponsesError(f"content parts of type {kind!r} are not supported (text, images, videos, sounds and files are)",
                                  f"{param}[{j}].type", "unsupported_parameter")
     return _parts_of(parts)
 

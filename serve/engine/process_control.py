@@ -11,7 +11,7 @@ from serve.api.logprobs import parse_line as logprob_line, token as logprob_toke
 from serve.engine import suspend
 from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
 from serve.util import vram
-from serve.engine.process_lines import request_err
+from serve.engine.process_lines import note_pause, request_err
 
 
 _WAKE = object()
@@ -482,6 +482,7 @@ class EngineControl:
         if not self.alive():
             raise EngineDied("the engine is not running")
         timeout = self.ENC_TIMEOUT_S if timeout is None else timeout
+        tag = "AUDIO" if command.startswith("AUDIO ") else "ENC"
         have_ctl = False
         if self.batch:
             turn = self._take_control(threading.Event(), 1)
@@ -505,10 +506,11 @@ class EngineControl:
                 if line is None:
                     raise EngineDied("the engine ended")
                 line = line.strip()
-                if line.startswith("ENC ERR"):
-                    raise ValueError(f"the {what} could not be read: " + (line[8:].strip() or "the engine refused it"))
-                if line.startswith("ENC OK "):
-                    got.append(line[4:])
+                if line.startswith(f"{tag} ERR"):
+                    raise ValueError(f"the {what} could not be read: "
+                                     + (line[len(tag) + 5:].strip() or "the engine refused it"))
+                if line.startswith(f"{tag} OK "):
+                    got.append(line[len(tag) + 1:])
                 elif time.monotonic() > deadline:
                     self._retire(f"the {what} command timed out")
                     raise EngineDied(f"the engine did not answer the {what} command")
@@ -612,6 +614,9 @@ class EngineControl:
                     if not stopped and cancel.is_set():
                         self._send("STOP")
                         stopped = True
+                    yield None
+                elif line.startswith("PAUSE "):
+                    note_pause(getattr(self, "_ctl_stamps", None), line)
                     yield None
                 elif line.startswith("RESUME "):
                     self._note_resume(line)

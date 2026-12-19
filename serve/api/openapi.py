@@ -49,6 +49,8 @@ def _schemas() -> dict:
             "type": {"type": "string"},
             "video_url": {"oneOf": [{"type": "string"},
                                     {"type": "object", "properties": {"url": {"type": "string"}}}]},
+            "input_audio": {"type": "object", "properties": {"data": {"type": "string"}, "format": {"type": "string"}}},
+            "audio_stream": {"type": "object", "properties": {"id": {"type": "string"}}},
             "file_data": {"type": "string"}, "file_url": {"type": "string"}}}]},
         "ChatMessage": {"type": "object", "properties": {
             "role": {"type": "string", "enum": ["system", "developer", "user", "assistant", "tool"]},
@@ -102,6 +104,7 @@ def _schemas() -> dict:
             "messages": {"type": "array", "items": _ref("ChatMessage")},
             "stream": {"type": "boolean", "description": "the reply as server-sent events: one `chat.completion.chunk` per step, a final `usage` chunk under `stream_options`"},
             "stream_options": {"type": "object", "properties": {"include_usage": {"type": "boolean"}}},
+            "audio_pause": {"type": "boolean", "description": "adds `audio_pause`, 0 to 1: how much the last message's sound ends like a finished request"},
             "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"},
             "min_p": {"type": "number"}, "seed": {"type": "integer"},
             "max_tokens": {"type": "integer"}, "max_completion_tokens": {"type": "integer"},
@@ -226,6 +229,9 @@ def _schemas() -> dict:
             "stop_sequence": {"type": ["string", "null"]},
             "usage": {"type": "object", "properties": {"input_tokens": {"type": "integer"},
                                                        "output_tokens": {"type": "integer"}}}}},
+        "AudioStream": {"type": "object", "properties": {
+            "id": {"type": "string"}, "object": {"const": "audio.stream"}, "status": {"enum": ["open", "ended"]},
+            "seconds": {"type": "number"}, "sample_rate": {"type": "integer"}, "format": {"const": "pcm16"}}},
         "Model": {"type": "object", "properties": {
             "id": {"type": "string"}, "object": {"const": "model"}, "created": {"type": "integer"},
             "owned_by": {"type": "string"}, "context_length": {"type": "integer"},
@@ -261,6 +267,25 @@ def _schemas() -> dict:
     }
 
 
+def _sound_paths() -> dict:
+    """Live sound (docs/sound.md): begin a stream, add samples, end it. Each route answers with the stream."""
+    stream = {"200": {"description": "the stream", "content": {"application/json": {"schema": _ref("AudioStream")}}},
+              "400": _err(), "401": _err(), "404": _err()}
+    samples = {"description": "16 kHz one-channel 16-bit little-endian samples",
+               "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}
+    which = [{"name": "stream", "in": "path", "required": True, "schema": {"type": "string"}}]
+    model = {"content": {"application/json": {"schema": {"type": "object", "properties": {"model": {"type": "string"}}}}}}
+
+    def route(op: str, summary: str, body: dict, **more) -> dict:
+        return {"post": {"tags": ["Sound"], "summary": summary, "operationId": op, "requestBody": body,
+                         "responses": stream, **more}}
+    return {
+        "/v1/audio/streams": route("createAudioStream", "begin a live sound", model),
+        "/v1/audio/streams/{stream}": route("pushAudioStream", "add samples to a live sound", samples, parameters=which),
+        "/v1/audio/streams/{stream}/end": route("endAudioStream", "end a live sound, with its last samples if any",
+                                                samples, parameters=which)}
+
+
 def _paths() -> dict:
     def post(tag, op, desc, req, extra=None):
         out = {"tags": [tag], "summary": desc, "operationId": op,
@@ -278,6 +303,7 @@ def _paths() -> dict:
                                                "text/event-stream": {"schema": _ref("ChatChunk")}}},
                            "400": _err(), "401": _err()}})},
         "/v1/completions": {"post": post("Chat", "createCompletion", "the raw completion path", "CompletionRequest")},
+        **_sound_paths(),
         "/v1/messages": {"post": post("Messages", "createMessage", "one answer, streamed or not", "MessagesRequest",
                                       {"responses": {"200": {"description": "the message, or `text/event-stream` events under `stream`",
                                                              "content": {"application/json": {"schema": _ref("MessagesResponse")},
@@ -361,7 +387,7 @@ def spec(version: str | None = None) -> dict:
                  "license": {"name": "MIT"}},
         "servers": [{"url": "./"}],   # the document's own place: a proxy prefix keeps every API call under it
         "security": [{"bearerAuth": []}, {"apiKey": []}],
-        "tags": [{"name": t} for t in ("Chat", "Messages", "Responses", "Models", "Tokenization", "Server",
+        "tags": [{"name": t} for t in ("Chat", "Messages", "Responses", "Sound", "Models", "Tokenization", "Server",
                                        "Control", "Compat")],
         "paths": _paths(),
         "components": {"schemas": _schemas(), "securitySchemes": {

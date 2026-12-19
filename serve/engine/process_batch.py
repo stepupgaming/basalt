@@ -7,7 +7,7 @@ import time
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
-from serve.prompt import PromptText, room_error
+from serve.prompt import AUDIO_KEY, PromptText, room_error
 
 
 SLOT_MARGIN = 8       # tokens the engine keeps free in a slot's context beyond prompt and answer
@@ -27,7 +27,7 @@ class EngineBatch:
         self.progress = None
         self._reset_read()
         self._reset_windows()
-        handle, n = self._hold_prompt(ids, embeddings)
+        handle, n = self._hold_prompt(ids, embeddings or (sampling or {}).get(AUDIO_KEY))
         held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
         try:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
@@ -45,6 +45,7 @@ class EngineBatch:
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, stamps=None):
         keys = self.sampling_keys(sampling or {})
+        media = embeddings or (sampling or {}).get(AUDIO_KEY)
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
         out: list[int] = []
@@ -61,7 +62,7 @@ class EngineBatch:
         def attach(match: bool = True) -> None:       # the control lines are held: the prompt on this engine, and what its slots cover of it
             nonlocal handle, meet, epoch, turns
             if held["gen"] != self.gen:             # the engine restarted while this request waited: hold it again
-                handle, _ = self._hold_prompt(ids, embeddings)
+                handle, _ = self._hold_prompt(ids, media)
                 held.update(handle=handle, gen=self.gen)
                 meet, epoch, turns = [], [], set()
             if match and (not meet or epoch != self.slot_epoch):
@@ -73,7 +74,7 @@ class EngineBatch:
             return keys + (f" gprompt={n}" if out and " grammar=" in keys and " gprompt=" not in keys else "")
 
         def can_yield() -> bool:
-            return not embeddings or self.info.get("prefill_yield_media") == 1
+            return not media or self.info.get("prefill_yield_media") == 1
 
         def size() -> int:
             return n + len(extra)
@@ -169,6 +170,7 @@ class EngineBatch:
                         self._hold(solo_slot, 0)                # the run overwrites what the slot held
                     phase = "solo"
                     self._ctl_mode, self._ctl_result, self._yielded = "solo", None, None
+                    self._ctl_stamps = stamps
                     self._ctl_erred = False
                     def others():       # a request waiting moves this one into a slot, if one can ever hold it
                         with self.slot_cv:
@@ -335,6 +337,7 @@ class EngineBatch:
                         self._hold(slot, 0)                     # admission overwrites the slot
                         phase = "admit"
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
+                        self._ctl_stamps = stamps
                         self._ctl_erred = False
                         asked = False
 
@@ -383,7 +386,7 @@ class EngineBatch:
                                 # the engine holds a bounded number of prompts and newer requests' may have pushed this
                                 # one out while it waited: it is held again before the request asks again
                                 self._send(f"PFREE {handle}")
-                                handle, _ = self._hold_prompt(ids, embeddings)
+                                handle, _ = self._hold_prompt(ids, media)
                                 held["handle"] = handle
                             continue
                         cont = bool(self._ctl_result and self._ctl_result[1])

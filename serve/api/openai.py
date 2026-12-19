@@ -23,6 +23,13 @@ def checked_return_progress(req: dict) -> bool:
     return bool(value) and bool(req.get("stream"))
 
 
+def checked_audio_pause(req: dict) -> None:
+    """`audio_pause`: true asks how sure the model is, at the end of the last sound, that its speaker has finished."""
+    value = req.get("audio_pause")
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"audio_pause: expected a boolean, not {value!r}")
+
+
 def checked_n(req: dict) -> None:
     """`n`: this server answers one choice per request (the engine generates one sequence), so anything but 1 is a
     400 before streaming rather than a silently shorter reply."""
@@ -114,6 +121,10 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             if c is not None:
                 yield c
             yield None
+        elif kind == "pause":                      # before the first token: a client that only wants this can leave now
+            c = chunk({})
+            c["audio_pause"] = x
+            yield c
         elif kind == "logprobs":
             channel, entry, index = x
             if channel == "content":
@@ -179,6 +190,7 @@ def openai_collect(chunks) -> dict:
     append_reasoning = reasoning.append
     by_index: dict = {}
     last = None
+    pause = None                                   # the request's audio_pause
     lps = None                                     # the tokens' logprobs, when the request asked
     lps_reasoning: list[dict] = []
     lps_tools: dict[int, list[dict]] = {}
@@ -186,6 +198,7 @@ def openai_collect(chunks) -> dict:
         if c is None:                              # a heartbeat
             continue
         ch = c["choices"][0]
+        pause = c.get("audio_pause", pause)
         if "logprobs" in ch:
             part = ch["logprobs"]
             if lps is None:
@@ -252,4 +265,6 @@ def openai_collect(chunks) -> dict:
            "usage": usage}
     if last.get("timings"):
         out["timings"] = last["timings"]
+    if pause is not None:
+        out["audio_pause"] = pause
     return out
