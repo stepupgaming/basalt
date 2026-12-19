@@ -230,7 +230,7 @@ class Lifecycle(unittest.TestCase):
                             mock.patch("serve.engine.process.open", side_effect=fake_open, create=True),
                         ):
                             t0 = time.monotonic()
-                            with self.assertRaisesRegex(EngineStartError, "did not report READY"):
+                            with self.assertRaisesRegex(EngineStartError, "was silent for"):
                                 ProcessEngine("fake-engine", [], log=log_path)
                             elapsed = time.monotonic() - t0
                     self.assertTrue(stdout_reading.is_set())
