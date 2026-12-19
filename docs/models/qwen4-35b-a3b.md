@@ -76,6 +76,11 @@ With `reasoning_effort: "none"`, the prompt closes the thinking block. Any expla
 afterward appears in `content`. The parser cannot tell an explanation from a quotation by its wording.
 For a separate reasoning channel, try `"low"` and validate the answer before parsing it.
 
+## Sound
+
+With an ear, in the model file or from `--audio FILE`, the model hears speech in a message, whole or while it is spoken:
+[sound](../sound.md). The ear takes about 5 GB of VRAM from the expert cache.
+
 ## Images and video
 
 Images need `--vision dynamic` (`basalt serve` starts with vision off): the encoder borrows expert-cache slots for the size of the image it reads, so it holds no
