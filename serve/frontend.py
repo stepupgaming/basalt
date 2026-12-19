@@ -109,7 +109,9 @@ def _text_of(content) -> str:
 
 IMAGE_PARTS = ("image_url", "input_image", "image")
 VIDEO_PARTS = ("video_url", "input_video", "video")
-VIDEO_OPTIONS = ("fps", "max_frames")         # a video part's own sampling, as vLLM takes them
+# a video part's own sampling, as vLLM takes it; its own token budget; and `start`, the second of the film a clip begins
+# at, so that the times in the prompt are the film's
+VIDEO_OPTIONS = ("fps", "max_frames", "max_tokens", "start")
 
 # client spellings of a thinking level -> minimal, low, medium, high, max or none; a dialect says what its template takes
 # for each (minimal is thinking off for a template with no such level: Service.thinking_kwargs)
