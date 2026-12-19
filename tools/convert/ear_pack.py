@@ -79,7 +79,8 @@ def joined(a) -> None:
     meta = json.loads(pack.read("meta"))
     if (meta.get("gguf_kv") or {}).get("general.architecture") != "qwen4exp":
         die(f"{a.into} is no qwen4exp pack")
-    meta["audio"] = {**(json.loads(ear.read("meta")).get("audio") or {}), "name": json.loads(ear.read("meta")).get("name")}
+    meta["audio"] = {**(json.loads(ear.read("meta")).get("audio") or {}), "name": json.loads(ear.read("meta")).get("name"),
+                     "pack": os.path.basename(a.into)}   # what a folder of merged LoRA weights names (load/variant.hpp)
     if os.path.abspath(a.out) in (os.path.abspath(a.into), os.path.abspath(a.ear_file)):
         die("--out is one of the inputs")
     room_for(a.out, pack.total_bytes + ear.total_bytes)

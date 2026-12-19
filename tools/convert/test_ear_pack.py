@@ -62,6 +62,7 @@ class EarPack(unittest.TestCase):
         meta = json.loads(m.read("meta"))
         self.assertEqual(meta["gguf_kv"], {"general.architecture": "qwen4exp"})
         self.assertEqual(meta["audio"]["sections"], ["audio/ear", "audio/adapter", "audio/pause"])
+        self.assertEqual(meta["audio"]["pack"], "pack.basalt")
         self.assertEqual((self.d / "pack.basalt").read_bytes(), before)
         again = self.run_tool("--from", "ear.basalt", "--into", "both.basalt", "--out", "twice.basalt")
         self.assertIn("has an ear already", again.stderr)

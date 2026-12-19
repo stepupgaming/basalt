@@ -114,8 +114,8 @@ std::string trim(const std::string& s) {
 
 }  // namespace
 
-std::string pick_dir(const std::string& list, const std::string& pack_path, std::string& why) {
-    const std::string want = file_key(pack_path);
+std::string pick_dir(const std::string& list, const std::string& pack_path, const std::string& joined_from, std::string& why) {
+    const std::string want = file_key(pack_path), from_pack = file_key(joined_from);
     std::string seen;
     size_t from = 0;
     while (from <= list.size()) {
@@ -130,7 +130,7 @@ std::string pick_dir(const std::string& list, const std::string& pack_path, std:
         std::string perr;
         const basalt::core::Json* pack = basalt::core::parse_json(text.data(), text.size(), j, perr) ? j.get("pack") : nullptr;
         const std::string made_for = pack != nullptr ? pack->s : std::string();
-        if (!made_for.empty() && file_key(made_for) == want) return dir;
+        if (!made_for.empty() && (file_key(made_for) == want || file_key(made_for) == from_pack)) return dir;
         seen += (seen.empty() ? "" : ", ") + dir + " (for " + (made_for.empty() ? std::string("no pack named") : file_key(made_for)) + ")";
     }
     why = "no folder in BASALT_VARIANT_DIR is made for " + want + ": " + (seen.empty() ? std::string("none given") : seen);
