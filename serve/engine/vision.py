@@ -23,7 +23,8 @@ from serve.util.console import tagged
 # starts a fresh one.
 VISION_READY_S = 300.0
 VISION_ENCODE_S = 300.0
-VISION_CACHE_BYTES = 1 << 30                    # room for about 64 images
+VISION_CACHE_BYTES = 4 << 30                    # two full 262k contexts of pictures at 8 KiB a token: a conversation
+                                                # whose media outgrow this encodes all of them again on every turn
 IMAGE_MAX_PIXELS = 64 << 20                     # matches the decoder's kMaxImagePixels
 IMAGE_REQUEST_BYTES = 1 << 30                   # one request's images, as the encoder will get them
 IMAGE_WAITING_BYTES = 2 << 30                   # all requests' read images waiting for their turn to encode
@@ -505,7 +506,10 @@ class Vision:
                 handles = [by_blob.get(id(blob)) for blob in blobs]
         combined = self._ensure_workdir() / f"req-{uuid.uuid4().hex[:12]}.sve"
         try:
-            with open(combined, "wb") as f:
+            # Written for every request and deleted right after it, up to 2 GiB of it: on Windows O_SHORT_LIVED asks the
+            # file cache to keep it in memory instead of writing it out.
+            short = getattr(os, "O_SHORT_LIVED", 0)
+            with open(combined, "wb", opener=lambda path, flags: os.open(path, flags | short, 0o600)) as f:
                 if handles and all(handles):
                     f.write(("SVM1\n" + "\n".join(handles) + "\n").encode("ascii"))
                 else:
