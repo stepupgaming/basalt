@@ -68,5 +68,5 @@ jobs:
           mkdir unpacked && tar -xzf dist/*.tar.gz -C unpacked
           cd unpacked/*/
           bin/basalt --version
-          bin/basalt --help > help.txt
+          bin/basalt --help > help.txt 2>&1
           grep -- --audio help.txt
