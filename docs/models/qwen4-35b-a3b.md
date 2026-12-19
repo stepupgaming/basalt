@@ -68,6 +68,11 @@ close a call, so the same characters written as ordinary text (prose about tool 
 both `<|im_end|>` and `<|endoftext|>`. Sampling defaults are the checkpoint's `generation_config.json` (temperature
 1.0, top-p 0.95, top-k 20); request fields win.
 
+## Sound
+
+With an ear, in the model file or from `--audio FILE`, the model hears speech in a message, whole or while it is spoken:
+[sound](../sound.md). The ear takes about 5 GB of VRAM from the expert cache.
+
 ## Images and video
 
 Images need `--vision dynamic` (`basalt serve` starts with vision off): the encoder borrows expert-cache slots for the size of the image it reads, so it holds no
