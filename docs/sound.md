@@ -19,7 +19,9 @@ basalt serve --model Qwen4-35B-A3B-NVFP4.basalt --audio Qwen4-35B-A3B-Ear.basalt
 ```
 
 The ear takes about 5 GB of VRAM. The expert cache gives it up, so text replies are slower while it is loaded: 232 instead of 264
-tok/s over four prompts on a 16 GB RTX 5060 Ti. `--audio off` leaves the ear out and gives the memory back.
+tok/s over four prompts on a 16 GB RTX 5060 Ti. Unload it while nobody speaks, and text runs at full speed again
+([below](#switching-the-ear-off-and-on)). `--audio off` leaves the ear out for the whole run; use it for benchmarks with
+`--reproducible`, whose memory plan does not count the ear.
 
 To make one file of the two (both stay as they are):
 
@@ -27,7 +29,25 @@ To make one file of the two (both stay as they are):
 python tools/convert/ear_pack.py --from Qwen4-35B-A3B-Ear.basalt --into PACK.basalt --out NEW.basalt
 ```
 
-`/v1/models` lists `audio` among the model's `input_modalities` when the ear is loaded.
+`/v1/models` lists `audio` among the model's `input_modalities` when the model has an ear.
+
+## Switching the ear off and on
+
+The model stays loaded and its conversations stay as they are:
+
+```
+curl -X POST http://127.0.0.1:8080/v1/audio/unload -H "Content-Type: application/json" -d "{}"
+curl -X POST http://127.0.0.1:8080/v1/audio/load -H "Content-Type: application/json" -d "{}"
+```
+
+- Unloading took 0.7 s and loading 1.3 s (2.5 s when the file had to come from the SSD). A reply being written ends first; the
+  answer is 409 `busy` when it takes longer than a minute.
+- The next sound loads the ear again by itself, and so does beginning a live stream, so a program need not call `load`.
+- Conversations that hold sounds go on without the ear: the engine keeps what it has heard.
+- With other requests running it waits for a moment between them: 4 to 5 s with four at once.
+- `/v1/status` says in `audio.loaded` whether it is loaded. After a start or a restart of the model it is.
+- The model gets the VRAM back for its expert cache. With more than one graphics card, the memory is left free for other programs
+  instead, and the ear loads only while enough is free.
 
 ## A sound in a message
 
@@ -71,7 +91,7 @@ of the conversation.
 
 A server keeps 16 streams; one that nothing was sent to or asked about for 10 minutes is dropped. A stream may be 5 minutes long.
 
-## Has the speaker finished?
+## End of speech
 
 `audio_pause: true` in a chat request adds `audio_pause` to the reply: from 0 to 1, how much the end of the sound is like the end
 of what the speaker wanted to say, judged by meaning and voice together. It needs a user message that ends with a sound. A streamed

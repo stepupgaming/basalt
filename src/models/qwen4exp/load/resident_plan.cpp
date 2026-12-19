@@ -292,7 +292,7 @@ int resident_plan(Context& context) {
         in.extra_peer_excl = skip_uma_resident ? 0 : lent_bytes + spares_excl;
         const uint64_t ram_res = basalt::platform::ram_reserve();
         const uint64_t headroom =
-            std::max(o.resident_headroom, basalt::core::plan_reserve(ram_res)) +
+            std::max(o.resident_headroom, basalt::core::plan_reserve(ram_res)) + o.lend_ram +
             basalt::core::pin_tracking_bytes(basalt::core::host_plan_bytes());
         const uint64_t extra = headroom > ram_res ? headroom - ram_res : 0;
         const uint64_t room = have_hm

@@ -20,6 +20,8 @@ public:
     /// "FAD2", in, out, hidden, layer; float32 cap; then float32 linear weight [out][in], bias [out], norm weight [in],
     /// bias [in], up weight [hidden][in], bias [hidden], down weight [out][hidden], bias [out].
     bool init(const core::FileRange& file, std::string& err);
+    /// What out() and layer() will be, from the file's header alone.
+    static bool shape(const core::FileRange& file, int& out, int& layer, std::string& err);
     /// x [n][2048] -> y [n][out()]. Each input row's norm is first limited to the file's cap (`x` is changed).
     bool run(uint16_t* x, int n, uint16_t* y, std::string& err);
     int out() const;     ///< the width of a row: the model's whole residual

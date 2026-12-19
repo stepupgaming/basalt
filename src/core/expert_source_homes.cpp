@@ -209,13 +209,14 @@ uint64_t FileExpertSource::homes_bytes() const {
 }
 
 uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>& rank,
-                                  const std::function<bool(int32_t, int32_t)>& skip, bool pin, int64_t& count) {
+                                  const std::function<bool(int32_t, int32_t)>& skip, bool pin, int64_t& count,
+                                  uint64_t keep_free) {
     count = 0;
     if (!complement_ready_ || top_arena_ != nullptr || !override_.empty() || !staged_.empty()) return 0;
     basalt::platform::HostMemory hm;
     if (!basalt::platform::host_available_memory(hm)) return 0;
     const uint64_t ram_res = basalt::platform::ram_reserve();
-    const uint64_t reserve = top_up_reserve(ram_res);
+    const uint64_t reserve = top_up_reserve(ram_res) + keep_free;
     const uint64_t extra = reserve > ram_res ? reserve - ram_res : 0;
     const uint64_t usable = basalt::platform::ram_usable(hm, ram_res, pin);
     if (usable <= extra) return 0;

@@ -5,6 +5,9 @@
 //
 // Two ways in: a whole clip, or one live stream whose rows can be read while the sound still arrives. Both give a handle
 // a request names (`audio=`), and the rows stay in host memory behind it, the oldest leaving when the cache is full.
+//
+// The weights can leave the GPU and come back while the engine runs. The rows stay, so a conversation that holds sounds
+// goes on without them; only new sound needs the weights.
 #include "basalt/core/model_file.hpp"
 
 #include <cstddef>
@@ -36,9 +39,15 @@ public:
     Input(const Input&) = delete;
     Input& operator=(const Input&) = delete;
 
-    /// Puts the weights on the current device. `n_embd`, `lanes`: the model's residual, whose rows the adapter must give.
-    bool load(const Sources& s, int n_embd, int lanes, std::string& err);
-    size_t device_bytes() const;
+    /// Takes the files and reads all but the weights. The current device is the one they go on. `n_embd`, `lanes`: the
+    /// model's residual, whose rows the adapter must give.
+    bool open(const Sources& s, int n_embd, int lanes, std::string& err);
+    /// The weights onto the device, or off it. unload() also drops a stream that is still open.
+    bool load(std::string& err);
+    void unload();
+    bool loaded() const;
+    size_t device_bytes() const;   ///< held now
+    size_t room_bytes() const;     ///< what must be free for load()
     int width() const;   ///< values per row
     int layer() const;   ///< the rows replace the residual after this layer
 
@@ -70,6 +79,7 @@ bool sources(const std::string& flag, const core::ModelSources& model, Input::So
 
 /// `AUDIO CLIP <pcm>`, `AUDIO BEGIN`, `AUDIO PUSH <pcm>`, `AUDIO PEEK`, `AUDIO END` (pcm: base64 of 16-bit little-endian
 /// samples): the one reply line, `AUDIO OK <handle> <rows> <ms>` or `AUDIO ERR <message>`. `in` may be null (no ear).
+/// `AUDIO LOAD` and `AUDIO UNLOAD` are the session's (it moves the model's own VRAM around them).
 std::string input_command(Input* in, const std::string& line);
 
 }  // namespace basalt::program::audio

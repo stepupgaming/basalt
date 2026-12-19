@@ -56,12 +56,25 @@ class EarEngine(MockEngine):
         super().__init__(*a, **kw)
         self.info = {"audio": 1, "audio_pause": 1}
         self.gen, self.asleep, self.heard, self.commands, self.lose = 1, False, b"", [], 0
+        self.on, self.known, self.busy, self.full = True, set(), 0, False
 
     def alive(self):
         return True
 
     def sound(self, word, pcm=b""):
         self.commands.append(word)
+        if word in ("LOAD", "UNLOAD") and self.busy:
+            self.busy -= 1
+            raise ValueError("the sound could not be read: not while batch slots are decoding")
+        if word == "LOAD" and self.full:
+            raise ValueError("the sound could not be read: the ear needs 5000 MiB of VRAM and 100 are free")
+        if word in ("LOAD", "UNLOAD"):
+            self.on = word == "LOAD"
+            return word.lower() + "ed", 0
+        if not self.on and not (word == "CLIP" and pcm in self.known):
+            raise ValueError("the sound could not be read: the ear is not loaded")
+        if word == "CLIP":
+            self.known.add(pcm)
         if word == "BEGIN":
             self.heard = b""
         elif word == "PUSH":
@@ -230,10 +243,63 @@ class Streams(Api):
         self.assertIn("end one first", self.post(STREAMS, b"")[1]["error"]["message"])
 
 
+class Switch(Api):
+    def switch(self, word):
+        code, r = self.post(f"/v1/audio/{word}", {})
+        return code, r.get("status") or r["error"]["message"]
+
+    def status(self):
+        with urllib.request.urlopen(self.base + "/v1/status", timeout=20) as r:
+            return json.loads(r.read())["audio"]
+
+    def test_unloaded_it_keeps_what_it_heard_and_a_new_sound_loads_it(self):
+        self.ask(part(wav(0.5)))
+        self.assertEqual(self.status(), {"enabled": True, "loaded": True})
+        self.assertEqual(self.switch("unload"), (200, "unloaded"))
+        self.assertEqual(self.switch("unload"), (200, "unloaded"))
+        self.assertEqual(self.status(), {"enabled": True, "loaded": False})
+        self.assertEqual(self.ask({"type": "text", "text": "hi"})[0], 200)
+        self.assertEqual(self.ask(part(wav(0.5)))[0], 200)                   # heard before
+        self.assertEqual(self.engine.commands, ["CLIP", "UNLOAD", "CLIP"])
+        self.assertEqual(self.ask(part(wav(0.3)))[0], 200)
+        self.assertEqual(self.engine.commands[3:], ["CLIP", "LOAD", "CLIP"])
+        self.assertTrue(self.status()["loaded"])
+
+    def test_a_new_stream_loads_it(self):
+        self.switch("unload")
+        sid = self.post(STREAMS, b"")[1]["id"]
+        self.post(f"{STREAMS}/{sid}", bytes(3200))
+        self.assertEqual(self.ask({"type": "audio_stream", "id": sid})[0], 200)
+        self.assertEqual(self.engine.requests[-1][1][AUDIO_KEY].handles, ["peek3200"])
+
+    def test_an_open_stream_goes_on_after_an_unload(self):
+        sid = self.post(STREAMS, b"")[1]["id"]
+        self.post(f"{STREAMS}/{sid}", bytes(3200))
+        self.switch("unload")
+        self.post(f"{STREAMS}/{sid}", bytes(3200))                           # kept, not a reason to load
+        self.assertFalse(self.engine.on)
+        self.assertEqual(self.ask({"type": "audio_stream", "id": sid})[0], 200)
+        self.assertEqual(self.engine.requests[-1][1][AUDIO_KEY].handles, ["peek6400"])
+
+    def test_it_waits_for_parallel_replies(self):
+        self.engine.busy = 3
+        self.assertEqual(self.switch("unload"), (200, "unloaded"))
+        self.assertEqual(self.engine.commands, ["UNLOAD"] * 4)
+        self.assertFalse(self.svc.sounds.moving)
+
+    def test_no_room_is_said(self):
+        self.switch("unload")
+        self.engine.full = True
+        for code, why in (self.switch("load"), (lambda r: (r[0], r[1]["error"]["message"]))(self.ask(part(wav())))):
+            self.assertEqual(code, 400)
+            self.assertIn("could not be loaded: the ear needs 5000 MiB", why)
+
+
 class NoEar(Api):
     ear = False
 
     def test_refused(self):
+        self.assertIn("no ear", self.post("/v1/audio/load", {})[1]["error"]["message"])
         self.assertIn("no ear", self.ask(part(wav()))[1]["error"]["message"])
         self.assertIn("no ear", self.post(STREAMS, b"")[1]["error"]["message"])
 

@@ -85,9 +85,7 @@ int Adapter::out() const { return p_->h.out; }
 int Adapter::layer() const { return p_->h.layer; }
 size_t Adapter::device_bytes() const { return p_->bytes; }
 
-bool Adapter::init(const core::FileRange& file, std::string& err) {
-    Impl& P = *p_;
-    Header& h = P.h;
+static bool read_header(const core::FileRange& file, Header& h, std::string& err) {
     if (!core::read_range_at(file, 0, &h, sizeof h, err)) return false;
     const uint64_t in = kIn, o = (uint64_t) std::max(h.out, 0), hid = (uint64_t) std::max(h.hidden, 0);
     if (h.magic != kMagic || h.in != kIn || h.out < 1 || h.out > 1 << 16 || h.hidden < 1 || h.hidden > 1 << 16 || h.layer < 0 ||
@@ -95,6 +93,22 @@ bool Adapter::init(const core::FileRange& file, std::string& err) {
         err = "audio adapter: " + file.path + " holds no adapter this engine reads";
         return false;
     }
+    return true;
+}
+
+bool Adapter::shape(const core::FileRange& file, int& out, int& layer, std::string& err) {
+    Header h;
+    if (!read_header(file, h, err)) return false;
+    out = h.out;
+    layer = h.layer;
+    return true;
+}
+
+bool Adapter::init(const core::FileRange& file, std::string& err) {
+    Impl& P = *p_;
+    Header& h = P.h;
+    if (!read_header(file, h, err)) return false;
+    const uint64_t in = kIn, o = (uint64_t) h.out, hid = (uint64_t) h.hidden;
     uint64_t at = sizeof h;
     const size_t r = kPassRows;
     if (!P.weight(P.lin_w, file, at, o * in, err) || !P.weight(P.lin_b, file, at, o, err) || !P.weight(P.norm_w, file, at, in, err) ||
