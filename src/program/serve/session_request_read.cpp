@@ -53,35 +53,50 @@ std::string SessionRequest::prepare_sound() {
         while (i + run < n && ids[(size_t) (i + run)] == pad) ++run;
         if (i + run == n) return "the prompt must end with text";
         SoundBlock b;
+        // a sound with rows left goes on in the next run; its rows and the ids before them name a part, so a part needs no
+        // key of its own
+        if (!sounds_.empty() && sounds_.back().first + sounds_.back().count < sounds_.back().sound.rows()) {
+            b.sound = sounds_.back().sound;
+            b.first = sounds_.back().first + sounds_.back().count;
+        } else {
+            if (!std::getline(names, name, ',')) return "the prompt and its sounds do not match";
+            if (!in->find(name, b.sound)) return "sound " + name + " is not in the engine (send it again)";
+        }
         b.at = i;
-        if (!std::getline(names, name, ',')) return "the prompt and its sounds do not match";
-        if (!in->find(name, b.sound)) return "sound " + name + " is not in the engine (send it again)";
-        if (b.sound.rows() != run)
-            return "the prompt has " + std::to_string(run) + " audio pads for a sound of " + std::to_string(b.sound.rows()) + " rows";
-        if (b.sound.settled > 0) runtime_.req_imgs.push_back({i, b.sound.key});
-        if (b.sound.tail > 0) runtime_.req_imgs.push_back({i + b.sound.settled, b.sound.tail_key});
+        const int left = b.sound.rows() - b.first;
+        if (run > left)
+            return "the prompt has " + std::to_string(run) + " audio pads for a sound of " + std::to_string(left) + " rows";
+        b.count = (int) run;
+        const int settled = std::clamp(b.sound.settled - b.first, 0, b.count);
+        if (settled > 0) runtime_.req_imgs.push_back({i, b.sound.key});
+        if (settled < b.count) runtime_.req_imgs.push_back({i + settled, b.sound.tail_key});
         req_sound_tail = b.sound.tail > 0;
         sounds_.push_back(std::move(b));
         i += run;
     }
+    if (!sounds_.empty() && sounds_.back().first + sounds_.back().count != sounds_.back().sound.rows())
+        return "the prompt has too few audio pads for a sound of " + std::to_string(sounds_.back().sound.rows()) + " rows";
     return std::getline(names, name, ',') ? "the prompt and its sounds do not match" : "";
 }
 
 void SessionRequest::add_sound(basalt::model::PrefillRequest& pr) {
     sound_spans_.clear();
-    const auto add = [&](int64_t at0, const std::shared_ptr<const std::vector<uint16_t>>& rows, int count) {
+    // rows [from, from + count) of `rows`, at the positions from at0
+    const auto add = [&](int64_t at0, const std::shared_ptr<const std::vector<uint16_t>>& rows, int from, int count) {
         const int64_t lo = std::max(pr.pos, at0), hi = std::min(pr.pos + pr.n_tokens, at0 + count);
-        if (lo < hi) sound_spans_.push_back({lo, rows->data() + (size_t) (lo - at0) * runtime_.o.audio->width(), (int) (hi - lo)});
+        if (lo < hi)
+            sound_spans_.push_back({lo, rows->data() + (size_t) (from + lo - at0) * runtime_.o.audio->width(), (int) (hi - lo)});
     };
     for (const SoundBlock& b : sounds_) {
-        add(b.at, b.sound.settled_rows, b.sound.settled);
-        add(b.at + b.sound.settled, b.sound.tail_rows, b.sound.tail);
+        const int settled = std::clamp(b.sound.settled - b.first, 0, b.count);
+        if (settled > 0) add(b.at, b.sound.settled_rows, b.first, settled);
+        if (settled < b.count) add(b.at + settled, b.sound.tail_rows, b.first + settled - b.sound.settled, b.count - settled);
     }
     if (sounds_.empty()) return;
     pr.audio = sound_spans_.data();
     pr.n_audio = (int) sound_spans_.size();
     pr.audio_layer = runtime_.o.audio->layer();
-    const int64_t row = sounds_.back().at + sounds_.back().sound.rows() - 1;
+    const int64_t row = sounds_.back().at + sounds_.back().count - 1;
     if (req_pause && runtime_.o.audio->has_pause() && row >= pr.pos && row < pr.pos + pr.n_tokens) {
         pr.probe = &probe_;
         pr.probe_pos = row;
