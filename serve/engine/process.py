@@ -89,7 +89,7 @@ from serve.engine.process_run import EngineRun, FATAL_PREFIXES  # noqa: F401
 from serve.engine.flags import flag_int, flag_value
 from serve.engine.errors import SETTINGS_REFUSED_EXIT, EngineDied, EngineSilent, EngineStartError, EngineStuck
 from serve.engine.slots import AdmissionQueue
-from serve.prompt import ADAPTER_KEY, CLIP_KEY, REPLY_KEY
+from serve.prompt import ADAPTER_KEY, AUDIO_KEY, CLIP_KEY, REPLY_KEY
 from serve.util.loglevel import unstamp
 from serve.util.text import valid_think_close, valid_think_close_seq
 from serve.engine.progress import narrate_start, start_errors, start_failure_hint, start_last_line
@@ -106,6 +106,7 @@ from serve.engine.process_prefix import EnginePrefixes
 from serve.engine.process_progress import EngineProgress
 from serve.engine.process_batch import SLOT_MARGIN  # noqa: F401
 from serve.engine.process_solo import EngineSolo
+from serve.engine.sound import EngineSound
 
 def _launch_error_path(engine_bin, cwd, env=None) -> str:
     """Path to report when OSError has no filename (Windows CreateProcess): missing cwd if the binary exists, else engine_bin."""
@@ -140,7 +141,7 @@ def _run_field(name):
     return property(lambda engine: getattr(engine._run, name),
                     lambda engine, value: setattr(engine._run, name, value))
 
-class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, EngineSolo, EnginePrefixes):
+class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, EngineSolo, EnginePrefixes, EngineSound):
     """The resident engine process. Per-request sampling goes as `k=v` keys between max_new and the ids;
     an absent or zero temperature is greedy and not forwarded."""
     silence_s = ENGINE_SILENCE_S         # kept across restart()
@@ -656,6 +657,8 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         keys = " clip=1" if sampling.get(CLIP_KEY) else ""
         if sampling.get(ADAPTER_KEY):                   # an adapter entry's request (serve/adapted.py)
             keys += f" adapter={sampling[ADAPTER_KEY]}"
+        if sampling.get(AUDIO_KEY) is not None:
+            keys += " audio=" + ",".join(sampling[AUDIO_KEY].handles) + (" pause=1" if sampling.get("audio_pause") else "")
         t = sampling.get("temperature")
         if _number(t) and float(t) > 0.0:
             keys += f" temperature={float(t)!r}"

@@ -119,7 +119,7 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
                         yield delta(d, "tool")
                     else:
                         yield "content_block_delta", {"type": "content_block_delta", "index": index, "delta": d}
-            elif kind == "ping":
+            elif kind in ("ping", "pause"):
                 yield ("ping", {"type": "ping"}) if started and req.get("stream") else None
             elif kind == "logprobs":
                 channel, entry, call = x

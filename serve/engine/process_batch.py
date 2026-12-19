@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
-from serve.prompt import ADAPTER_KEY, PromptText, room_error
+from serve.prompt import ADAPTER_KEY, AUDIO_KEY, PromptText, room_error
 
 
 SLOT_MARGIN = 8       # tokens the engine keeps free in a slot's context beyond prompt and answer
@@ -96,6 +96,7 @@ class EngineBatch:
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, stamps=None):
         keys = self.sampling_keys(sampling or {})
+        media = embeddings or (sampling or {}).get(AUDIO_KEY)
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
         out: list[int] = []
@@ -125,7 +126,7 @@ class EngineBatch:
             return keys + (f" gprompt={n}" if out and " grammar=" in keys and " gprompt=" not in keys else "")
 
         def can_yield() -> bool:
-            return not embeddings or self.info.get("prefill_yield_media") == 1
+            return not media or self.info.get("prefill_yield_media") == 1
 
         def size() -> int:
             return n + len(extra)
@@ -285,6 +286,7 @@ class EngineBatch:
                         self._hold(solo_slot, 0)                # the run overwrites what the slot held
                     phase = "solo"
                     self._ctl_mode, self._ctl_result, self._yielded = "solo", None, None
+                    self._ctl_stamps = stamps
                     self._ctl_erred = False
                     def others():       # a request waiting moves this one into a slot, if one can ever hold it
                         with self.slot_cv:
@@ -489,6 +491,7 @@ class EngineBatch:
                         self._hold(slot, 0)                     # admission overwrites the slot
                         phase = "admit"
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
+                        self._ctl_stamps = stamps
                         self._ctl_erred = False
                         asked = False
 
@@ -545,7 +548,7 @@ class EngineBatch:
                                 # one out while it waited: it is held again before the request asks again, and before
                                 # the old handle goes, so a read of it that gave way waits for the new one
                                 old_held = dict(held)
-                                handle, _, generation = self._hold_prompt(ids, embeddings, expected_gen=held["gen"])
+                                handle, _, generation = self._hold_prompt(ids, media, expected_gen=held["gen"])
                                 held.update(handle=handle, gen=generation)
                                 self._free_prompt(old_held)
                             continue
@@ -640,7 +643,7 @@ class EngineBatch:
                         finally:
                             burst_state.more = False
                         if not going_solo and not stop_sent and not cancel.is_set() and \
-                                self._may_go_solo(cap_limit - len(out), solo_again, embeddings):
+                                self._may_go_solo(cap_limit - len(out), solo_again, media):
                             self._send(f"BSTOP {slot}", target=target)         # alone now: continue solo
                             going_solo = True
                     elif line.startswith("BDONE "):

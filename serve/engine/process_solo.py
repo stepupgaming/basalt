@@ -11,9 +11,9 @@ from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied, EngineError
 from serve.engine.media_file import MEDIA_NEEDED, MediaFile
-from serve.prompt import PromptText
+from serve.prompt import AUDIO_KEY, PromptText
 from serve.engine.process_control import ProgressDeadline, _WAKE, _attach_wake
-from serve.engine.process_lines import request_err
+from serve.engine.process_lines import note_pause, request_err
 
 _BURST_MAX = 64
 
@@ -46,7 +46,8 @@ class EngineSolo:
                                             stamps)
             return
         fallback = getattr(embeddings, "legacy_path", None)
-        if fallback is None:
+        sounds = (sampling or {}).get(AUDIO_KEY)
+        if fallback is None and sounds is None:
             yield from self._generate_once(ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session,
                                            stamps)
             return
@@ -57,11 +58,14 @@ class EngineSolo:
                 emitted |= token is not None
                 yield token
         except EngineError as e:
-            if emitted or str(e) != "media cache miss":
+            lost = sounds is not None and "is not in the engine" in str(e)
+            if emitted or not (lost or (fallback is not None and str(e) == "media cache miss")):
                 raise
+            if lost:
+                sounds.read_again()
             if not cancel.is_set():
-                yield from self._generate_once(ids, max_new, sampling, cancel, fallback(), session, stop_soon,
-                                               pin_session, stamps)
+                yield from self._generate_once(ids, max_new, sampling, cancel, embeddings if lost else fallback(),
+                                               session, stop_soon, pin_session, stamps)
 
     def _generate_media(self, ids, max_new, sampling, cancel, media: MediaFile, session, stop_soon, pin_session, stamps):
         """A request with pictures or videos. Those the engine has read before go by name; when it has to read one again
@@ -70,6 +74,8 @@ class EngineSolo:
         if isinstance(ids, PromptText):
             ids, max_new = ids.resolve(int(max_new), self.max_context)
         started = False
+        sounds = (sampling or {}).get(AUDIO_KEY)
+        heard_again = False
         while True:
             out = []
             try:
@@ -88,11 +94,15 @@ class EngineSolo:
                     if re.fullmatch(r"0\.(?:[0-9]|10)\.[0-9]+", str(version)):
                         raise EngineError(f"{e}: engine {version} rejected the named media file (SVI1, added in 0.11.0). "
                                           "Use the engine binary and server from the same release.") from e
-                if not str(e).startswith(MEDIA_NEEDED):
+                lost = sounds is not None and not heard_again and "is not in the engine" in str(e)
+                if not lost and not str(e).startswith(MEDIA_NEEDED):
                     raise
                 if cancel.is_set():
                     return
-                if not media.supply(str(e)):
+                if lost:                        # a newer sound took its place: the engine hears it again, once
+                    heard_again = True
+                    sounds.read_again()
+                elif not media.supply(str(e)):
                     raise
             if out:
                 if sampling and sampling.get(GRAMMAR_KEY) and not sampling.get(GPROMPT_KEY):
@@ -254,6 +264,9 @@ class EngineSolo:
                         clock.live(f[1], f[2])
                     if cancel.is_set():
                         return
+                    yield None
+                elif line.startswith("PAUSE "):
+                    note_pause(stamps, line)
                     yield None
                 elif line.startswith("RESUME "):          # reused tokens: the first chunk starts after them
                     self._note_resume(line)

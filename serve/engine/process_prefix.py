@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 
 from serve.engine.errors import EngineDied, EngineError
-from serve.prompt import ADAPTER_KEY, REPLY_KEY
+from serve.prompt import ADAPTER_KEY, AUDIO_KEY, REPLY_KEY
 
 
 @dataclass(eq=False)
@@ -36,6 +36,9 @@ def prefix_key(sampling, embeddings, session, pin_session):
             media = object()  # the engine reports the unreadable media; it cannot share an admission
         else:
             media = digest.digest()
+    sounds = sampling.get(AUDIO_KEY)
+    if sounds is not None:
+        media = media, tuple(sounds.handles)
     adapter = sampling.get(ADAPTER_KEY) or ""
     thinking = tuple(str(sampling.get(k)) for k in ("thinking_temperature", "think_close", "think_close_seq", REPLY_KEY))
     return session, bool(pin_session), adapter, thinking, media
@@ -136,7 +139,8 @@ class EnginePrefixes:
         # The order of registration is the order of the handles, including a request paused at its first heartbeat.
         lock = self.__dict__.setdefault("prefix_lock", threading.Lock())
         with lock:
-            handle, size, born = self._hold_prompt(ids, embeddings, expected_gen=expected_gen)
+            media = embeddings or (sampling or {}).get(AUDIO_KEY)
+            handle, size, born = self._hold_prompt(ids, media, expected_gen=expected_gen)
             held = {"handle": handle, "gen": born}
             self._ask_left(held, size, (sampling or {}).get(ADAPTER_KEY))
             if self.batch < 2 or minimum <= 0 or size <= minimum:
