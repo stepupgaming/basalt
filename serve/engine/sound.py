@@ -130,6 +130,9 @@ class Request:
         got = [self.sounds.rows_of(x) for x in self.items]
         self.handles, self.rows = [h for h, _ in got], [n for _, n in got]
 
+    def seconds(self) -> list[float]:
+        return [_seconds(x.pcm if isinstance(x, Stream) else x) for x in self.items]
+
     def read_again(self) -> None:
         """After the engine lost one (it restarted, or newer sounds took its place). The prompt already counts the rows."""
         rows = self.rows

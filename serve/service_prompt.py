@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from serve import sound_text
 from serve.api.grammar import tool_grammar_enabled
 from serve.engine.errors import EngineStarting, ModelBusy
 from serve.frontend import (EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
@@ -403,8 +404,15 @@ class ServicePrompt:
                     self.ensure_loaded()
             self._video_state_check()
         results, spliced = [], None
-        rows = self._encode_sounds(sounds, image_access) if sounds else []
+        rows, pieces = [], []
         if sounds:
+            for m in messages:
+                items = m["content"] if isinstance(m.get("content"), list) else []
+                for j, item in enumerate(items):
+                    if item.get("type") == "audio":
+                        sound_text.check(item, items[j - 1] if j else None, "stream" not in item)
+            rows = self._encode_sounds(sounds, image_access)
+            pieces = [self._sound_pieces(*s) for s in zip(sounds, rows, self.embeddings.sounds.seconds())]
             media = [item for item in media if item["type"] != "audio"]
         if media:
             try:
@@ -419,7 +427,10 @@ class ServicePrompt:
             print(f"[server] images={len(images)} videos={len(videos)} image_tokens={tokens} "
                   f"vision_mode={self.vision.mode} media_ms={ms:.1f}", flush=True)
             # each video's marker becomes its groups' text before the prompt is tokenized
-            if videos:
+            if videos and any(s.get("weave") for s in sounds):
+                read = [r for item, r in zip(media, results) if item["type"] == "video"]
+                spliced, messages, pieces = self._weave(messages, read, sounds, rows)
+            elif videos:
                 spliced = []
                 for item, result in zip(media, results):
                     if item["type"] == "video":
@@ -429,14 +440,14 @@ class ServicePrompt:
                         spliced.append(self.dialect.video_text(times, result.rows))
         img_counts = tuple(r for r in results if isinstance(r, int)) if images else None
         if media and type(self).encode_prompt is ServicePrompt.encode_prompt and "encode_prompt" not in self.__dict__:
-            return self._expand_sounds(self._encode_prompt_cached(messages, tools, kwargs, spliced, force, img_counts), rows)
+            return self._expand_sounds(self._encode_prompt_cached(messages, tools, kwargs, spliced, force, img_counts), pieces)
         ids = self.encode_prompt(messages, tools, kwargs, spliced, force)
         if images:
             ids = self._expand_images(ids, list(img_counts))
-        return self._expand_sounds(ids, rows)
+        return self._expand_sounds(ids, pieces)
 
-    def _expand_sounds(self, ids, rows: list[int]):
-        return self._expand_pads(ids, rows, self.dialect.audio_pad, self.dialect.audio_start, "sounds") if rows else ids
+    def _expand_sounds(self, ids, pieces: list):
+        return self._expand_pads(ids, pieces, self.dialect.audio_pad, self.dialect.audio_start, "sounds") if pieces else ids
 
     def _encode_prompt_cached(self, messages, tools, kwargs, videos=None, force=None, img_counts=None):
         cache = getattr(self, "_prompt_prefix_cache", None)
@@ -468,6 +479,48 @@ class ServicePrompt:
             refuse_fn=_refuse_images,
         )
 
+    def _sound_pieces(self, item, rows: int, seconds: float | None):
+        """What _expand_pads writes for a sound of its own: its rows, or its (time, rows) pieces when it has `marks`."""
+        if not item.get("marks"):
+            return rows
+        return sound_text.marked(rows, seconds, sound_text.seconds_of(item["marks"], "marks"), item.get("start") or 0)
+
+    def _weave(self, messages, read, sounds, rows):
+        """(each video's text, the messages without the woven sounds, the pieces of every sound in prompt order): a sound
+        with `weave` stands between the frames of the video right before it."""
+        spliced, pieces = [], []
+        lengths = self.embeddings.sounds.seconds()
+        run = self.dialect.audio_start + self.dialect.audio_pad + self.dialect.audio_end
+        at = {"video": 0, "audio": 0}
+        kept = []
+        for m in messages:
+            if not isinstance(m.get("content"), list):
+                kept.append(m)
+                continue
+            content = []
+            for j, item in enumerate(m["content"]):
+                kind = item.get("type")
+                k = at.get(kind)
+                if k is not None:
+                    at[kind] += 1
+                if kind == "video":
+                    r, start = read[k], item.get("timestamp_offset") or 0
+                    sound = m["content"][j + 1] if j + 1 < len(m["content"]) else {}
+                    after = None
+                    if sound.get("type") == "audio" and sound.get("weave"):
+                        n = at["audio"]
+                        after, counts = sound_text.woven(r.times, rows[n], lengths[n],
+                                                         sound_text.seconds_of(sound["weave"], "weave"), start, run)
+                        pieces += counts
+                    spliced.append(self.dialect.video_text([t + start for t in r.times], r.rows, after))
+                elif kind == "audio":
+                    if item.get("weave"):
+                        continue
+                    pieces.append(self._sound_pieces(item, rows[k], lengths[k]))
+                content.append(item)
+            kept.append({**m, "content": content})
+        return spliced, kept, pieces
+
     def _expand_images(self, ids: list[int], counts: list[int]) -> list[int]:
         return self._expand_pads(ids, counts, self.dialect.image_pad, self.dialect.image_start, "images")
 
@@ -481,8 +534,15 @@ class ServicePrompt:
             if t == pad and (start is None or (j > 0 and ids[j - 1] == start)):
                 if k == len(counts):                    # more markers than images
                     _refuse_images(f"the prompt and its {what} do not match")
-                # a picture as its model writes it (some wrap its pads in markers); a sound is its run of pads
-                out += self.dialect.image_ids(self.tok, pad, counts[k]) if what == "images" else [pad] * counts[k]
+                if isinstance(counts[k], list):         # a sound in pieces: before each its time, in a run of its own
+                    end = self.tok.encode(self.dialect.audio_end, parse_special=True)
+                    out.pop()
+                    for n, (text, rows) in enumerate(counts[k]):
+                        out += (end if n else []) + self.tok.encode(text) + [start] + [pad] * rows
+                elif what == "images":                  # a picture as its model writes it (some wrap its pads in markers)
+                    out += self.dialect.image_ids(self.tok, pad, counts[k])
+                else:
+                    out += [pad] * counts[k]
                 k += 1
             elif t == pad:
                 out += literal

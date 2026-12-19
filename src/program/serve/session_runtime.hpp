@@ -61,10 +61,12 @@ struct Block {
     basalt::model::ImageGrid grid;
 };
 
-/// A sound of the request's prompt: its rows go to the positions [at, at + sound.rows()).
+/// A run of audio pads in the request's prompt: the rows [first, first + count) of `sound` go to the positions
+/// [at, at + count). One run holds a whole sound, or text and pictures stand between the runs of its parts.
 struct SoundBlock {
     int64_t at = 0;
     audio::Sound sound;
+    int first = 0, count = 0;
 };
 
 class SessionRuntime final : public Runtime {
@@ -440,10 +442,10 @@ private:
     std::string prepare_sound();
     /// The sound rows inside the part, and the probed row of a request that asks for the pause.
     void add_sound(basalt::model::PrefillRequest& pr);
-    bool sound_from(int64_t pos) const { return !sounds_.empty() && sounds_.back().at + sounds_.back().sound.rows() > pos; }
+    bool sound_from(int64_t pos) const { return !sounds_.empty() && sounds_.back().at + sounds_.back().count > pos; }
     /// Whether [from, to) holds a row of sound.
     bool sound_in(int64_t from, int64_t to) const {
-        return std::any_of(sounds_.begin(), sounds_.end(), [&](const SoundBlock& b) { return b.at < to && b.at + b.sound.rows() > from; });
+        return std::any_of(sounds_.begin(), sounds_.end(), [&](const SoundBlock& b) { return b.at < to && b.at + b.count > from; });
     }
     Flow admit_room() override;
     Flow decode() override;

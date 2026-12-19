@@ -42,10 +42,12 @@ class Qwen(Dialect):
     def literal_tags(self, controls):
         return frontend.literal_tags(controls)
 
-    def video_text(self, times, rows):
+    def video_text(self, times, rows, after=None):
         # Qwen3-VL's processor at the model's release replaces the whole marker: per group "<t seconds>", then the
         # group's pads between its own start and end
-        return "".join(f"<{t:.1f} seconds><|vision_start|>{self.video_pad * rows}<|vision_end|>" for t in times)
+        after = after or [""] * len(times)
+        return "".join(f"<{t:.1f} seconds><|vision_start|>{self.video_pad * rows}<|vision_end|>{more}"
+                       for t, more in zip(times, after))
 
     def forced_opening(self, name):
         return frontend.CALL_START + (f"\n<function={name}>\n" if name else "\n")

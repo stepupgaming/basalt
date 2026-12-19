@@ -114,6 +114,9 @@ AUDIO_PARTS = ("input_audio", "audio_url", "audio", "audio_stream")
 MEDIA_PARTS = IMAGE_PARTS + VIDEO_PARTS + AUDIO_PARTS
 VIDEO_SAMPLING = ("fps", "max_frames")
 VIDEO_OPTIONS = (*VIDEO_SAMPLING, "timestamp_offset")
+# a sound part's: `weave` puts the sound between the frames of the video right before it, piece by piece; `marks` writes the
+# time into a sound of its own every so many seconds, counted from `start` (serve/sound_text.py)
+SOUND_OPTIONS = ("weave", "marks", "start")
 
 # client spellings of a thinking level -> minimal, low, medium, high, max or none; a dialect says what its template takes
 # for each (minimal is thinking off for a template with no such level: Service.thinking_kwargs)
@@ -262,7 +265,7 @@ def _parts_of(content):
         elif part.get("type") in VIDEO_PARTS:
             items.append(_video_item(part))
         elif part.get("type") in AUDIO_PARTS:
-            items.append(_audio_item(part))
+            items.append({**_audio_item(part), **{k: part[k] for k in SOUND_OPTIONS if part.get(k) not in (None, False)}})
         elif part.get("type") in ("text", "input_text", None) and "text" in part:
             text = part.get("text")
             if text is not None and not isinstance(text, str):
