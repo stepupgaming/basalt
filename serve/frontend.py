@@ -114,6 +114,9 @@ MEDIA_PARTS = IMAGE_PARTS + VIDEO_PARTS + AUDIO_PARTS
 # a video part's own sampling, as vLLM takes it; its own token budget; and `start`, the second of the film a clip begins
 # at, so that the times in the prompt are the film's
 VIDEO_OPTIONS = ("fps", "max_frames", "max_tokens", "start")
+# a sound part's: `weave` puts the sound between the frames of the video right before it, piece by piece; `marks` writes the
+# time into a sound of its own every so many seconds, counted from `start` (serve/sound_text.py)
+SOUND_OPTIONS = ("weave", "marks", "start")
 
 # client spellings of a thinking level -> minimal, low, medium, high, max or none; a dialect says what its template takes
 # for each (minimal is thinking off for a template with no such level: Service.thinking_kwargs)
@@ -261,7 +264,7 @@ def _parts_of(content):
         elif part.get("type") in VIDEO_PARTS:
             items.append(_video_item(part))
         elif part.get("type") in AUDIO_PARTS:
-            items.append(_audio_item(part))
+            items.append({**_audio_item(part), **{k: part[k] for k in SOUND_OPTIONS if part.get(k) not in (None, False)}})
         elif part.get("type") in ("text", "input_text", None) and "text" in part:
             text = part.get("text")
             if text is not None and not isinstance(text, str):

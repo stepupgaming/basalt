@@ -6,6 +6,7 @@ import io
 import json
 import struct
 import sys
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
@@ -15,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from serve import sound_text  # noqa: E402
 from serve.engine import sound  # noqa: E402
 from serve.engine.errors import EngineError  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
@@ -312,6 +314,68 @@ class Shapes(unittest.TestCase):
                   {"type": "audio", "source": {"type": "base64", "media_type": "audio/wav", "data": "AAAA"}}):
             messages = openai_to_messages({"messages": [{"role": "user", "content": [p]}]})[0]
             self.assertEqual([m["source"] for m in media_of(messages)], [src], p)
+
+
+class Placed(Api):
+    """A sound in pieces, each beside its time: serve/sound_text.py."""
+
+    def video(self):
+        from serve.engine.vision import VideoRows
+        from serve.tests.test_video import FakeVision
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.svc.vision = FakeVision(d.name, video=VideoRows(4, 3, [0.25, 0.75, 1.25, 1.75]))
+
+    def prompt(self):
+        ids = self.engine.requests[-1][0]
+        return self.tok.decode(ids)
+
+    def test_marks_write_the_time_into_a_sound(self):
+        self.assertEqual(self.ask({**part(wav(2.0)), "marks": 1, "start": 60})[0], 200)
+        run = "<|audio_start|>" + PAD * 10 + "<|audio_end|>"
+        self.assertIn("<60.0 seconds>" + run + "<61.0 seconds>" + run, self.prompt())
+        self.assertEqual(self.engine.requests[-1][1][AUDIO_KEY].handles, ["clip64000"])
+
+    def test_a_woven_sound_follows_the_frames_of_its_moment(self):
+        self.video()
+        clip = {"type": "video_url", "video_url": "https://x/a.mp4", "start": 10}
+        code, r = self.ask(part(wav(0.3)), clip, {**part(wav(2.0)), "weave": True}, {"type": "text", "text": "what?"},
+                           part(wav(0.2)))
+        self.assertEqual(code, 200, r)
+        frames = "<|vision_start|>" + "<|video_pad|>" * 3 + "<|vision_end|>"
+        run = "<|audio_start|>{}<|audio_end|>"
+        self.assertIn(run.format(PAD * 3) + "<|vision_start|><10.2 seconds>" + frames + "<10.8 seconds>" + frames
+                      + run.format(PAD * 10) + "<11.2 seconds>" + frames + "<11.8 seconds>" + frames + run.format(PAD * 10)
+                      + "<|vision_end|>what?" + run.format(PAD * 2), self.prompt())
+        self.assertEqual(self.engine.requests[-1][1][AUDIO_KEY].handles, ["clip9600", "clip64000", "clip6400"])
+
+    def test_every_row_is_placed_once(self):
+        for times in ([0.1], [0.25 + k * 0.5 for k in range(40)], [5.0, 15.0], [0.1, 0.2, 0.3, 19.0], [30.0, 40.0]):
+            for rows in (1, 7, 251):
+                for every in (0.2, 1.0, 5.0):
+                    after, counts = sound_text.woven(times, rows, 20.0, every, 0, "#")
+                    self.assertEqual((len(after), sum(counts), "".join(after).count("#")), (len(times), rows, len(counts)))
+                    self.assertEqual(sum(n for _, n in sound_text.marked(rows, 20.0, every, 0)), rows)
+
+    def test_a_long_gap_between_frames_holds_timed_pieces(self):
+        after, counts = sound_text.woven([1.0, 5.0], 60, 6.0, 1.0, 100, "#")
+        self.assertEqual(after, ["<100.0 seconds>#<101.0 seconds>#<102.0 seconds>#",
+                                 "<103.0 seconds>#<104.0 seconds>#<105.0 seconds>#"])
+        self.assertEqual(counts, [10] * 6)
+
+    def test_options_out_of_place_are_refused(self):
+        self.video()
+        clip = {"type": "video_url", "video_url": "https://x/a.mp4"}
+        for content, why in (([{**part(wav()), "weave": True}], "right after its video"),
+                             ([clip, {"type": "text", "text": "x"}, {**part(wav()), "weave": True}], "right after its video"),
+                             ([clip, {**part(wav()), "weave": 0.01}], "from 0.2 to 60"),
+                             ([{**part(wav()), "marks": "often"}], "from 0.2 to 60"),
+                             ([{**part(wav()), "marks": 1, "start": -2}], "start must be"),
+                             ([clip, {**part(wav()), "weave": True, "marks": True}], "not both"),
+                             ([{"type": "audio_stream", "audio_stream": {"id": "x"}, "marks": 1}], "live stream")):
+            code, r = self.ask(*content)
+            self.assertEqual(code, 400, r)
+            self.assertIn(why, r["error"]["message"])
 
 
 class Commands(unittest.TestCase):

@@ -72,6 +72,32 @@ print(json.load(urllib.request.urlopen(req))["choices"][0]["message"]["content"]
 - Text, pictures and several sounds can share a message. A sound may not sit in a system prompt.
 - The ear was trained on English speech. It is not meant for music or noises, and other languages were not measured.
 
+### When something was said
+
+A sound in one piece carries no times: the model hears every word, but cannot say when it fell or what a video showed at that
+moment. Two options cut the sound into pieces of about a second, each beside its time. They go into the part, next to its `type`:
+
+| Option | For | Does |
+| --- | --- | --- |
+| `"weave": true` | a video's sound, right after its video part | each piece follows the video frames of the same moment |
+| `"marks": true` | a sound on its own | each piece follows its time, written the way a video's frames have theirs |
+
+A number instead of `true` (0.2 to 60) is the length of a piece in seconds. `"start"` is the second the sound begins at, when it is
+cut from something longer; give the video part the same `start`. A live stream takes neither option.
+
+Measured with Swift-Qwen4-35B-A3B on made-up clips, where a voice says words while cards change on screen (thinking off; "right" is
+the card that was on screen at the word):
+
+| Sound | Three 1-minute clips, 33 words | One 3-minute clip, 20 words |
+| --- | --- | --- |
+| after the video, in one piece | 1 right | 0 right |
+| `"marks": 1`, after the video | 3 right | not measured |
+| `"weave": 0.5` | 26 right | 18 right |
+| `"weave": true` (1 s) | 28 right, times off by 0.5 to 0.9 s (medians) | 18 right, 0.4 s |
+| `"weave": 2` | 22 right | 5 right |
+
+Thinking made the times worse, not better.
+
 ## Live speech
 
 A live stream is heard while it is spoken, so the answer starts sooner after the last word. Its samples are 16 kHz, one channel,

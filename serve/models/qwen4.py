@@ -133,14 +133,15 @@ class Qwen4(Qwen):
     marked_controls = MARKED
     audio_pad = "<|audio_pad|>"
     audio_start = "<|audio_start|>"
+    audio_end = "<|audio_end|>"
     video_max_tokens = 12288    # the video processor's own budget (video_preprocessor_config.json's longest_edge)
 
     def template(self, source):
         return Qwen4Template()
 
-    def video_text(self, times, rows):
+    def video_text(self, times, rows, after=None):
         # Qwen4's processor replaces only the marker's pad, so the template's own start and end stay around the groups
-        return "<|vision_start|>" + super().video_text(times, rows) + "<|vision_end|>"
+        return "<|vision_start|>" + super().video_text(times, rows, after) + "<|vision_end|>"
 
     def parser(self, thinking, tools, stream_tools=True):
         return Qwen4Parser(thinking=thinking, tools=tools, stream_tools=stream_tools)

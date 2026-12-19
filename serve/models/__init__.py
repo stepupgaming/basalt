@@ -35,6 +35,7 @@ class Dialect:
     video_max_tokens = 0                    # one video's merged tokens when --video-max-tokens is not given (0: the server's)
     audio_pad = ""                          # the prompt token for one row of a sound ("": the model hears none)
     audio_start = ""                        # the token a sound's pad run follows
+    audio_end = ""                          # the token that closes it
     in_engine_vision = False                # the image encoder always lives in the engine (only --vision dynamic)
     vision_layers_key = ""                  # metadata for encoders stored with the text tensors instead of vision/mmproj
     effort_turn = ""                        # a trailing turn that states the reasoning effort ("{}" for its text)
@@ -81,9 +82,9 @@ class Dialect:
         prompt is rendered."""
         raise NotImplementedError
 
-    def video_text(self, times: list[float], rows: int) -> str:
-        """The prompt text for a video in place of video_marker: per two-frame group its time (seconds) and its run of
-        `rows` video pads."""
+    def video_text(self, times: list[float], rows: int, after: list[str] | None = None) -> str:
+        """The prompt text for a video in place of video_marker: per two-frame group its time (seconds), its run of
+        `rows` video pads and, with `after`, the text that follows it (the sound of that moment)."""
         raise NotImplementedError
 
     def forced_opening(self, name: str | None) -> str:
