@@ -4,7 +4,7 @@ name: linux-build
 # no release. A runner has no GPU: this shows that the engine compiles and starts, not that it answers.
 on:
   push:
-    branches: [qwen4-lora-speech]
+    branches: [qwen4-speech-012]
     paths: [.github/workflows/linux-build.yml]
   workflow_dispatch:
 
@@ -13,7 +13,7 @@ permissions:
 
 env:
   CUDA_VERSION: "13.0.2"
-  TAG: v0.9.0-audio
+  TAG: v0.12.1-audio
 
 jobs:
   build:
