@@ -34,8 +34,8 @@ def _seconds(pcm) -> float:
     return len(pcm) / 2 / RATE
 
 
-def _too_long() -> ValueError:
-    return ValueError(f"a sound can be at most {CLIP_MAX_S // 60} minutes long")
+def _too_long(most_s: int = CLIP_MAX_S) -> ValueError:
+    return ValueError(f"a sound can be at most {most_s // 60} minutes long")
 
 
 def _samples(kind: int, bits: int, data: bytes):
@@ -55,27 +55,33 @@ def _samples(kind: int, bits: int, data: bytes):
     raise ValueError(f"this WAV file's samples (format {kind}, {bits} bits) are not read: use 16-bit PCM")
 
 
-def _resample(x, rate: int):
-    """`x` at RATE: its spectrum cut or padded, which keeps everything both rates can hold."""
+def _resample(x, rate: int, to: int):
+    """`x` at `to` samples a second: its spectrum cut or padded, which keeps everything both rates can hold."""
     import math
 
     import numpy as np
-    if rate == RATE:
+    if rate == to:
         return x
-    step = rate // math.gcd(rate, RATE)
+    step = rate // math.gcd(rate, to)
     n = len(x)
     whole = -(-(n + rate // 10) // step) * step             # a little silence after it: the transform wraps around
-    out = whole * RATE // rate
+    out = whole * to // rate
     spec = np.fft.rfft(x, whole)
     keep = min(len(spec), out // 2 + 1)
     cut = np.zeros(out // 2 + 1, spec.dtype)
     cut[:keep] = spec[:keep]
-    return np.fft.irfft(cut, out)[:max(1, n * RATE // rate)] * (out / whole)
+    return np.fft.irfft(cut, out)[:max(1, n * to // rate)] * (out / whole)
 
 
 def read_wav(data: bytes) -> bytes:
     """A WAV file of any rate and channels as the ear's samples (16 kHz, one channel, 16-bit). ValueError with what to
     send instead."""
+    import numpy as np
+    return np.clip(np.rint(wav_samples(data, RATE, CLIP_MAX_S) * 32767), -32768, 32767).astype("<i2").tobytes()
+
+
+def wav_samples(data: bytes, rate_out: int, most_s: int):
+    """A WAV file of any rate and channels as floats: one channel at `rate_out`, at most `most_s` seconds."""
     import numpy as np
     if len(data) < 12 or data[:4] not in (b"RIFF", b"RF64") or data[8:12] != b"WAVE":
         raise ValueError(WAV_ONLY)
@@ -100,10 +106,10 @@ def read_wav(data: bytes) -> bytes:
     frames = len(body) // frame
     if frames == 0:
         raise ValueError("the sound is empty")
-    if frames > CLIP_MAX_S * rate:
-        raise _too_long()
+    if frames > most_s * rate:
+        raise _too_long(most_s)
     x = _samples(kind, bits, body[:frames * frame]).reshape(-1, channels).mean(axis=1)
-    return np.clip(np.rint(_resample(x, rate) * 32767), -32768, 32767).astype("<i2").tobytes()
+    return _resample(x, rate, rate_out)
 
 
 class Stream:

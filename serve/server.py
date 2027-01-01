@@ -52,6 +52,7 @@ from serve.engine.vision import (EngineVision, Vision, child_env, engine_args, f
 from serve.adapted import adapted_services  # noqa: E402
 from serve.models import dialect_for  # noqa: E402
 from serve.handler import Server, listen_socket, serve  # noqa: E402
+from serve.speech import is_speech, speech_main  # noqa: E402
 from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file, api_key_of,  # noqa: E402
                             exposed_without_key, lan_addresses, origins_of, url_host)
 from serve.router import Router  # noqa: E402
@@ -718,6 +719,10 @@ def main() -> int:
         print(tagged("images", f"from other machines{' and this one' if image_sources.remote_only else ''}: "
                                f"url-hosts={','.join(a.image_url_host) or '-'} "
                                f"dirs={','.join(image_sources.dirs) or '-'}"), flush=True)
+    if any(pack_model(m[0]) and is_speech(m[0].model) for m in settings):
+        if multi:
+            fail("a speech model is served on its own: give it a server of its own")
+        return speech_main(settings[0], shared, listen)
     registry = Registry([(m.alias, Path(m.model).name if m.model else "basalt",
                           configured_max_context(cli_engine, file_engine), [e.alias for e, _ in m.adapters])
                          for m, _, file_engine, cli_engine in settings])
