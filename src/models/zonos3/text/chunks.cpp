@@ -124,4 +124,10 @@ std::vector<std::string> split_text(const std::string& text, int budget) {
     return out;
 }
 
+int spoken_budget(const std::string& text, int budget) {
+    const U32 s = to_utf32(text);
+    const double cjk = (double) std::count_if(s.begin(), s.end(), is_cjk_letter), n = (double) s.size();
+    return s.empty() ? budget : std::max(1, (int) (budget * n / (n + 1.5 * cjk)));
+}
+
 }  // namespace basalt::models::zonos3

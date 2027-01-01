@@ -30,7 +30,10 @@ basalt --model ZONOS3-Small-NVFP4.basalt --text-file chapter.txt --voice me.wav 
 ```
 
 `--voice` takes a 44.1 kHz WAV file of 1 to 240 seconds, with `--voice-text` its words. Tags in brackets (`[laugh]`) reach the
-model as written. A long text is cut into chunks at sentence ends; without a voice the later chunks clone the first.
+model as written. Text is spoken in one take up to about 2,500 characters, two to three minutes of speech. A longer one is cut into
+chunks at sentence ends, and without a voice the later chunks clone the first. Takes of over four minutes are not safe with this
+model: 5,000 characters in one take lost their last 180 words, and sent piece by piece over the WebSocket they ended in the same
+sentences said over and over.
 
 One WAV file (44.1 kHz) to text, of any length, translated, or asked about:
 
@@ -92,7 +95,7 @@ curl http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" \
 | `sample_rate` | 8000 to 48000; default 44100, and 48000 for `opus` |
 | `stream`, `stream_format` | `stream: true` sends the sound as it is made (always so for `pcm`); `stream_format: "sse"` sends it as events, in base64 |
 | `seed`, `temperature`, `top_k`, `top_p`, `repetition_penalty` | sampling. `top_p` is 0.5 by default, as in Zyphra's server |
-| `max_frames` or `max_seconds`, `chunk_size`, `language`, `pauses` | the longest chunk in frames (15 a second) or seconds, the characters a chunk holds, the text's language (its numbers and dates are then spelled out, see above), `true` to let the model place pauses |
+| `max_frames` or `max_seconds`, `chunk_size`, `language`, `pauses` | the longest chunk in frames (15 a second) or seconds, the characters a chunk holds (2500; 1000 with a `*_cfg` over 1 and for Chinese, Japanese and Korean), the text's language (its numbers and dates are then spelled out, see above), `true` to let the model place pauses |
 
 ### Going on from a recording
 
@@ -130,7 +133,8 @@ are files in the cache folder (`~/.cache/basalt/voices`) and outlive the server.
 
 The first message is `{"type": "session.config", ...}`, and `session.configured` answers it. For speech it holds the fields above but
 `input`, and `lookahead` (0 to 3 words the voice waits for); then `{"type": "input.text", "text"}` as often as wanted and
-`{"type": "input.done"}`. Back come `audio.start`, the sound in binary messages, `audio.done` and `session.done`.
+`{"type": "input.done"}`. Back come `audio.start`, the sound in binary messages, `audio.done` and `session.done`. One utterance is one
+take and is never cut, so send `input.done` every two to three minutes of speech and go on with the next one.
 
 For transcription it holds `sample_rate` (16000), `chunk_seconds` (2), `max_seconds` (300) and `instructions`; the sound follows in
 binary messages, 16-bit little-endian, one channel, then `input.done`. Back come `transcript.text.delta`, `transcript.text.done` and

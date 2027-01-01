@@ -11,4 +11,8 @@ namespace basalt::models::zonos3 {
 /// any words gives no piece. Throws std::invalid_argument on text that is not UTF-8.
 std::vector<std::string> split_text(const std::string& text, int budget);
 
+/// The budget in code points that takes as long to say as `budget` letters of an alphabet: a CJK letter says 2.5 times as
+/// much, so text of those alone gets 2/5 of it. Throws like split_text.
+int spoken_budget(const std::string& text, int budget);
+
 }  // namespace basalt::models::zonos3

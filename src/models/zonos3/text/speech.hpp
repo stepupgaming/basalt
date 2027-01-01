@@ -19,7 +19,10 @@ inline constexpr int kLatentDim = 1024;
 inline constexpr int kLatentsPerRow = 2;                ///< latent frames the compressor folds into a voice row
 inline constexpr int kMaxFrames = 9000;
 inline constexpr int kMaxReferenceSeconds = 240;        ///< a voice's sound is cut to this before it is encoded
-inline constexpr int kDefaultChunkSize = 1000;          ///< code points
+// A join can be heard, so a chunk is as long as is safe. In takes of over four minutes (5000 letters) the model ended early or
+// said the same sentences again and again; 3000 letters in one take were all said. Slow voices need the room between.
+inline constexpr int kDefaultChunkSize = 2500;          ///< letters of an alphabet; fewer of CJK text (spoken_budget)
+inline constexpr int kGuidedChunkSize = 1000;           ///< with guidance, whose twins share the context
 
 inline constexpr int kGenerateFrames = 30 * kFrameRate; ///< of a described or continued sound, when the request names no length
 
@@ -37,7 +40,7 @@ struct SpeechRequest {
     std::optional<int> max_frames;            ///< of each chunk, 1..kMaxFrames; unset, from the length of its text
     uint32_t seed = 0;                        ///< chunk i draws from seed + i
     Sampling sampling;
-    int chunk_size = kDefaultChunkSize;
+    std::optional<int> chunk_size;            ///< code points; unset, kDefaultChunkSize or kGuidedChunkSize
     Speller spell;                            ///< of the text and the history: numbers and dates in words
     std::vector<int32_t> prefix;              ///< Continue: codes [frames][kCodebooks]; only what follows them is given out
     Guidance guidance;                        ///< Speak, Live

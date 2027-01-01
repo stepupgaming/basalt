@@ -233,10 +233,13 @@ private:
 std::vector<std::string> speech_chunks(const SpeechRequest& request) {
     const std::string text = drop_enclosing_quote(prepare(request.text, request.spell));
     if (text.empty()) throw_invalid("the input has no text to speak once markup is removed");
-    if (request.chunk_size < 1) throw_invalid("the chunk size must be at least 1");
+    if (request.chunk_size && *request.chunk_size < 1) throw_invalid("the chunk size must be at least 1");
     // a dialogue's turns cannot be split at sentence ends
     if (has_speaker_tags(text)) return {text};
-    std::vector<std::string> chunks = split_text(text, request.chunk_size);
+    const Guidance& g = request.guidance;
+    const bool guided = g.reference != 1.0f || g.instruction != 1.0f || g.tag != 1.0f;
+    std::vector<std::string> chunks = split_text(
+        text, request.chunk_size ? *request.chunk_size : spoken_budget(text, guided ? kGuidedChunkSize : kDefaultChunkSize));
     if (chunks.empty()) chunks.push_back(text);
     return chunks;
 }

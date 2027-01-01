@@ -275,6 +275,20 @@ void dialogue(const TextTokenizer& tokenizer) {
     CHECK(cut.status == SpeechStatus::Done && cut.frames == 12 && cut.length_stop);
 }
 
+void default_chunks() {
+    const auto chunks = [](const char* sentence, int n, float guidance = 1.0f) {
+        SpeechRequest request;
+        for (int i = 0; i < n; ++i) request.text += sentence;
+        request.guidance.tag = guidance;
+        return speech_chunks(request).size();
+    };
+    const char* ten = "Ten chars. ";                         // 11 code points, the last one's space is no part of a chunk
+    CHECK(chunks(ten, 227) == 1 && chunks(ten, 228) == 2);   // 2496 and 2507
+    CHECK(chunks(ten, 90, 2.0f) == 1 && chunks(ten, 92, 2.0f) == 2);
+    const char* chinese = "\xE4\xBD\xA0\xE5\xA5\xBD\xE5\x90\x97\xE5\xA5\xBD";   // four letters, no break
+    CHECK(chunks(chinese, 250) == 1 && chunks(chinese, 251) == 2);
+}
+
 std::string seven(const std::string& text) {
     std::string out = text;
     if (const size_t at = out.find('7'); at != std::string::npos) out.replace(at, 1, "seven");
@@ -457,6 +471,7 @@ int main() {
     silent_chunk(tokenizer);
     seeds(tokenizer);
     dialogue(tokenizer);
+    default_chunks();
     prepared_text(tokenizer);
     refusals(tokenizer);
     endings(tokenizer);
