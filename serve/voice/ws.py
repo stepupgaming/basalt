@@ -9,10 +9,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import socket
 import struct
 import sys
 import threading
 import uuid
+from collections import deque
 
 import numpy as np
 
@@ -24,7 +26,9 @@ from serve.voice.store import VoiceStore
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CONFIG_S, IDLE_S = 30, 300          # how long the client may take for its first message, and for each later one
-SHORTEST_S = 0.1                    # of sound the model hears
+SILENT_S = 1800                     # a connection nothing moves on for this long is dead; longer than any answer takes
+GOODBYE_S = 1                       # for the client to answer a close
+SHORTEST_S = 0.1                   # of sound the model hears
 TEXT, BINARY, CLOSE, PING, PONG = 1, 2, 8, 9, 10
 
 
@@ -33,11 +37,19 @@ class Closed(Exception):
 
 
 class WebSocket:
-    """The server's side of one connection (RFC 6455, no extensions)."""
+    """The server's side of one connection (RFC 6455, no extensions). A thread of its own reads it, so a ping is answered
+    and a client that hangs up is noticed also while a long answer is made."""
 
     def __init__(self, handler, most: int):
         self.read, self.write, self.socket, self.most = handler.rfile, handler.wfile, handler.connection, most
         self._lock = threading.Lock()
+        self._change = threading.Condition()
+        self._come: deque[bytes | str] = deque()    # messages nobody has received yet
+        self.gone = False                           # nothing more will come
+        self._over = False                          # nobody will receive what comes
+        self.socket.settimeout(SILENT_S)
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
 
     @staticmethod
     def accepts(headers) -> str | None:
@@ -71,7 +83,47 @@ class WebSocket:
 
     def receive(self, seconds: float) -> bytes | str:
         """The next message. Closed when there is none; TimeoutError after `seconds` of silence."""
-        self.socket.settimeout(seconds)
+        with self._change:
+            if not self._change.wait_for(lambda: self._come or self.gone, seconds):
+                raise TimeoutError
+            if not self._come:
+                raise Closed
+            message = self._come.popleft()
+            self._change.notify_all()
+            return message
+
+    def _read(self) -> None:
+        try:
+            while True:
+                message = self._message()
+                with self._change:
+                    self._come.append(message)
+                    self._change.notify_all()
+                    # a client that sends faster than it is heard waits, as it would with nobody reading
+                    self._change.wait_for(lambda: self._over or len(self._come) < 2 or sum(map(len, self._come)) < self.most)
+                    if self._over:
+                        return
+        except (Closed, OSError, ValueError):
+            pass
+        finally:
+            with self._change:
+                self.gone = True
+                self._change.notify_all()
+
+    def finish(self) -> None:
+        """Ends the reading, so the connection can be closed: the client gets a moment to answer the close first."""
+        with self._change:
+            self._over = True
+            self._change.notify_all()
+        self._reader.join(GOODBYE_S)
+        if self._reader.is_alive():
+            try:
+                self.socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self._reader.join()
+
+    def _message(self) -> bytes | str:
         whole, sort = bytearray(), None
         while True:
             first, second = self._exactly(2)
@@ -133,6 +185,7 @@ class Session:
                 self.feed.stop()
             if self.pump:
                 self.pump.join()
+            self.ws.finish()
 
     def error(self, why: str, kind: str = "invalid_request_error") -> None:
         self.ws.send({"type": "error", "error": {"message": why, "type": kind, "param": None, "code": None}})
@@ -187,6 +240,10 @@ class Session:
 
     def ended(self) -> None:
         if self.pump:
+            while self.pump.is_alive() and not self.ws.gone:
+                self.pump.join(0.2)
+            if self.pump.is_alive():
+                self.feed.stop()                # the client hung up: nobody hears the rest
             self.pump.join()
         self.feed = self.pump = None
 

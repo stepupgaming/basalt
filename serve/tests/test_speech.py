@@ -50,6 +50,9 @@ while ask := asks.get():
         said, end = "", False
         while not end:
             more, _ = fed.get(); said += more["text"]; end = more["end"]
+        if said == "slow":
+            stop.clear(); cut = stop.wait(3)
+            if cut: open(sys.argv[1], "w").write("stopped")
         say(b"AUDIO %d\n" % (2 * len(said)) + b"\1\0" * len(said)); done(frames=len(said)); continue
     if task == "transcribe_stream":
         heard, end = [], False
@@ -319,6 +322,32 @@ class TestSpeech(unittest.TestCase):
         last = get()
         self.assertEqual((last["text"], last["usage"]["output_tokens"]), ("44100 44100 22050 ", 3))
         self.assertEqual(get(), {"type": "session.done"})
+
+    def test_a_ping_is_answered_while_the_answer_is_made(self):
+        send, get = self.socket("/v1/audio/speech/stream")
+        send({"type": "session.config"})
+        get()
+        send({"type": "input.text", "text": "slow"})
+        send({"type": "input.done"})
+        send({"type": "input.text", "text": "next"})        # waits for its turn
+        begun = time.monotonic()
+        send(b"here?", 9)
+        self.assertEqual(get(), b"here?")
+        self.assertLess(time.monotonic() - begun, 2)
+        self.assertEqual([get()["type"], len(get()), get()["type"], get()["type"]], ["audio.start", 8, "audio.done", "session.done"])
+        send({"type": "input.done"})
+        self.assertEqual([get()["utterance_index"], len(get())], [1, 8])
+
+    def test_hanging_up_while_the_answer_is_made_stops_it(self):
+        send, get = self.socket("/v1/audio/speech/stream")
+        send({"type": "session.config"})
+        get()
+        send({"type": "input.text", "text": "slow"})
+        send({"type": "input.done"})
+        time.sleep(0.5)
+        send(struct.pack(">H", 1000), 8)
+        self.assertEqual(self.speak(input="hello")[0], 200)
+        self.assertTrue(self.mark.exists())
 
     def test_a_socket_that_hangs_up_frees_the_engine(self):
         send, get = self.socket("/v1/audio/speech/stream")
