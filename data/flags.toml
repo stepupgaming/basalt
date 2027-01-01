@@ -347,7 +347,7 @@ ppl-out.doc_in = "ppl-base"
 gpu-stages.flag = {models = ["qwen4exp"], by_hand = true}
 gpu-stages.help = "capture the layer as three graphs (mixer / ffn+router / post)\nand time them from OUTSIDE the capture.  The per-stage table on the\nreal graph that --stage-timing cannot give.  Prints and exits."
 gpu-stages.doc = {binary = "CLI", text = "Time each layer's three graphs, print, exit. Not with `gpu-mode split`."}
-expert-profile-save.flag = {value = "P", type = "string", models = ["qwen4exp", "deepseek41"], by_hand = true}
+expert-profile-save.flag = {value = "P", type = "string", models = ["qwen4exp", "deepseek41", "zonos3"], by_hand = true}
 expert-profile-save.help = "--serve: save learned expert placement to P on QUIT and between\nrequests every --expert-profile-save-every MIN minutes (default 10;\n0 = on QUIT only). The next start reads P. Use a separate path\nfor each engine and pack."
 expert-profile-save.doc = {type = "file", default = "off", text = "Qwen4-35B-A3B, Flash-Next and DeepSeek-V4.1. Save learned placement on exit and between requests for the next start. Qwen4 ranks resident experts first. DeepSeek counts decode lookups and reorders only experts of equal size in the same layer. On DeepSeek an explicit `--expert-profile` takes precedence over the saved file at startup. Use a separate path per engine and pack."}
 expert-profile-save-every.flag = {value = "F", type = "f64", default = 10.0, models = ["qwen4exp", "deepseek41"]}
@@ -443,6 +443,24 @@ diag-tier-vram.flag = {value = "N", type = "int", default = -1, by_hand = true}
 diag-tier-vram.doc_in = "diag-tier-ram"
 diag-tree-verify.flag = {models = ["qwen35", "qwen35moe"], by_hand = true}
 diag-tree-verify.doc = {binary = "CLI", text = "Qwen3.8-27B: also run each plain verify window as a chain-shaped tree window and compare the two."}
+text.flag = {value = "TEXT", type = "string", models = ["zonos3"], by_hand = true}
+text.help = "the words to speak to --out; [speaker:2] changes the voice, [laughs] and the like are sounds"
+text.doc = {binary = "CLI", default = "", text = "ZONOS 3. The words to speak. `[speaker:N]` speaks on in the Nth `--voice`; other tags in brackets are sounds and moods. `--text-file` reads them from a UTF-8 file. `--out` is the WAV written: 44.1 kHz, 16 bits, one channel."}
+text-file.flag = {value = "FILE", type = "string", models = ["zonos3"], by_hand = true}
+text-file.help = "the words to speak, from a UTF-8 file (alternative to --text)"
+text-file.doc_in = "text"
+out.flag = {value = "FILE", type = "string", models = ["zonos3"], by_hand = true}
+out.help = "the WAV to write the speech to"
+out.doc_in = "text"
+voice.flag = {value = "FILE", type = "string", models = ["zonos3"], by_hand = true}
+voice.help = "speak in the voice of this 44.1 kHz WAV, 1 s to 4 min; again for a second speaker"
+voice.doc = {binary = "CLI", default = "", text = "ZONOS 3. Speak in the voice of this 44.1 kHz WAV (1 second to 4 minutes); repeat it for `[speaker:2]` and on. `--voice-text` after it gives the words said in it, which brings the speech closer to the voice."}
+voice-text.flag = {value = "TEXT", type = "string", models = ["zonos3"], by_hand = true}
+voice-text.help = "the words said in the --voice before it"
+voice-text.doc_in = "voice"
+instructions.flag = {value = "TEXT", type = "string", models = ["zonos3"], by_hand = true}
+instructions.help = "how to speak, in words; may be repeated"
+instructions.doc = {binary = "CLI", default = "", text = "ZONOS 3. How to speak, in words, such as \"calm and slow\"; may be repeated."}
 image.flag = {value = "FILE", type = "string", by_hand = true}
 image.help = "a picture for the one-shot prompt: its embedding block goes before the prompt\ntoken at --image-at N (every --image needs one; they rise and stay inside the prompt)"
 image.doc = {binary = "CLI, serve", default = "", text = "A picture for the one-shot prompt: its embedding block goes before the prompt token at index N (every `--image` needs an `--image-at`; they rise and stay inside the prompt). `--image-pad-id` is the prompt token that stands for a picture's rows (`--serve`; default the pack's)."}

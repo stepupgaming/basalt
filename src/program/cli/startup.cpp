@@ -90,7 +90,8 @@ void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o, const cor
     std::vector<TokenPattern> patterns;
     for (const auto& name : names.eos) patterns.push_back({name});
     for (const auto* name : {&names.turn, &names.image_pad, &names.video_pad, &names.audio_pad, &names.reply_role, &names.system_role})
-        patterns.push_back({*name});
+        if (!name->empty()) patterns.push_back({*name});
+    if (patterns.empty()) return;   // a model without a vocabulary of text
     const auto wanted = [&](const std::string& key) {
         for (const auto& pattern : patterns)
             if (pattern.matches(key)) return true;

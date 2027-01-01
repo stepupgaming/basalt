@@ -118,6 +118,11 @@ int main(int argc, char** argv) {
 #else
     expect("museglimmer", false);
 #endif
+#ifdef BASALT_MODEL_ZONOS3
+    expect("zonos3", true);
+#else
+    expect("zonos3", false);
+#endif
     check(model::adapter_names().size() == built, "registering twice keeps one adapter per name");
     if (const model::ModelAdapter* hy4 = model::find_adapter("hy4flash")) {
         check(hy4->shipped_profiles("hy4flash-42x512") == std::vector<std::string>{"hy4flash-42x512.prof"},
@@ -172,6 +177,14 @@ int main(int argc, char** argv) {
                       perr.find("hy41flash-42x512.prof") != std::string::npos,
                   "missing Hy4.1-flash shipped profile reports hy41flash-42x512.prof");
         }
+    }
+    if (const model::ModelAdapter* zonos = model::find_adapter("zonos3"); zonos != nullptr && argc > 1) {
+        const std::string text = R"({"gguf_kv":{"general.architecture":"zonos3","zonos3.block_count":48,"zonos3.expert_count":256}})";
+        core::Json meta;
+        std::string perr, prof;
+        check(core::parse_json(text.data(), text.size(), meta, perr) && model::resolve_shipped_profile(meta, *zonos, argv[1], prof, perr) &&
+                  prof == std::string(argv[1]) + "/zonos3-48x256.prof",
+              "zonos3 finds the profile it ships");
     }
     if (const model::ModelAdapter* ds = model::find_adapter("deepseek41")) {
         model::Started started;
