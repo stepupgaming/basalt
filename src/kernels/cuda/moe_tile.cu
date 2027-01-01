@@ -334,6 +334,7 @@ namespace {
 
 // the widths the launches are built for: {hidden, expert width}
 constexpr int kInkWidth = 2304, kInkFf = 1152;
+constexpr int kLatWidth = 640, kLatFf = 2560;   // experts on a latent: NVFP4 only
 
 // The tile shapes by the call's pairs: the fewest take shallow 8-entry tiles, a few more deeper pipelines (NVFP4 gate/up) or
 // wider items (MXFP8), more 16-entry tiles, a wide batch 32-entry tiles. Every shape gives an entry the same bits.
@@ -407,7 +408,8 @@ __global__ void rows_xh_copy_kernel(const float* __restrict__ x, int words, unsi
 }
 
 bool layout_dims_ok(const NativeExpertLayout& L) {
-    return (L.n_embd == kHidden && L.n_ff == kFf) || (L.n_embd == kInkWidth && L.n_ff == kInkFf);
+    return (L.n_embd == kHidden && L.n_ff == kFf) || (L.n_embd == kInkWidth && L.n_ff == kInkFf) ||
+           (L.gu_type == xt::kNvfp4 && L.n_embd == kLatWidth && L.n_ff == kLatFf);
 }
 
 }  // namespace
@@ -447,6 +449,7 @@ void gate_up_layout(const NativeExpertLayout& L, int n_expert, const TilePlan& p
         else layout_gate_up_by_pairs<xt::kMxfp8, kHidden, kFf>(L, n_expert, p, xh, h, s);
     } else {
         if (ink) layout_gate_up_by_pairs<xt::kNvfp4, kInkWidth, kInkFf>(L, n_expert, p, xh, h, s);
+        else if (L.n_embd == kLatWidth) layout_gate_up_by_pairs<xt::kNvfp4, kLatWidth, kLatFf>(L, n_expert, p, xh, h, s);
         else layout_gate_up_by_pairs<xt::kNvfp4, kHidden, kFf>(L, n_expert, p, xh, h, s);
     }
     check("moe gate_up_layout");
@@ -461,6 +464,7 @@ void down_layout(const NativeExpertLayout& L, int n_expert, const TilePlan& p, c
         else layout_down_by_pairs<xt::kMxfp8, kHidden, kFf>(L, n_expert, p, h, y, s);
     } else {
         if (ink) layout_down_by_pairs<xt::kNvfp4, kInkWidth, kInkFf>(L, n_expert, p, h, y, s);
+        else if (L.n_embd == kLatWidth) layout_down_by_pairs<xt::kNvfp4, kLatWidth, kLatFf>(L, n_expert, p, h, y, s);
         else layout_down_by_pairs<xt::kNvfp4, kHidden, kFf>(L, n_expert, p, h, y, s);
     }
     check("moe down_layout");

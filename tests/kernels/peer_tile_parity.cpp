@@ -1,10 +1,11 @@
 // tests/kernels/peer_tile_parity.cpp - the peer tier's tile products (moe_ffn.hpp: rows_xh, gate_up_layout, down_layout)
-// on NVFP4 and MXFP8 experts at both widths the launcher is built for (hidden 2048 / width 512, hidden 2304 / width
-// 1152), on random blobs and activations:
+// on NVFP4 and MXFP8 experts at the widths the launcher is built for (hidden 2048 / width 512, hidden 2304 / width
+// 1152, and NVFP4 experts on a latent of 640 / width 2560), on random blobs and activations:
 //   - the same plan and rows on device 0 and, when a second device is visible, on device 1 (the blobs copied there) give
 //     bitwise equal rows;
 //   - at hidden 2048 the rows are bitwise those of the main card's gate_up_tile / down_tile;
-//   - against native_expert_grouped (q8_1 activations) the rows agree within the A8 rounding.
+//   - against native_expert_grouped (q8_1 activations) the rows agree within the A8 rounding; on the latent, which that
+//     kernel does not take, against a plain host product within the FP16 rounding.
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/moe_ffn.hpp"
 
@@ -112,7 +113,7 @@ std::vector<float> run(const Call& c, int dev, Path path) {
     CK(cudaMemset(dy, 0, (size_t) kRows * K * n_embd * 4));
     void* xh;
     CK(cudaMalloc(&xh, (size_t) kRows * std::max<size_t>(moe::tile_row_bytes(n_embd), (size_t) n_embd / 32 * 36)));
-    const size_t scratch_bytes = std::max<size_t>(bk::native_expert_scratch_bytes(c.L, kRows * K), (size_t) pairs * n_ff * 2);
+    const size_t scratch_bytes = std::max<size_t>(path == kQ8 ? bk::native_expert_scratch_bytes(c.L, kRows * K) : 0, (size_t) pairs * n_ff * 2);
     void* scratch;
     CK(cudaMalloc(&scratch, scratch_bytes));
     const moe::TilePlan tp{dpt, dst, dng, ddst, dtok, pairs};
@@ -137,6 +138,40 @@ std::vector<float> run(const Call& c, int dev, Path path) {
     return y;
 }
 
+// one NVFP4 row of K values times x on the host: E2M1 codes times their group's scale; byte j of a group of 16 holds value j
+// (low nibble) and value j + 8
+double host_dot(const uint8_t* row, const float* x, int n) {
+    static const float mag[8] = {0.f, 0.5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f};
+    double sum = 0;
+    for (int i = 0; i < n; ++i) {
+        const uint8_t* b = row + i / 64 * 36;
+        const int j = i % 64, sc = b[j / 16], code = (b[4 + j / 16 * 8 + j % 8] >> (j % 16 / 8 * 4)) & 15;
+        const double s = std::ldexp(sc >> 3 ? 1.0 + (sc & 7) / 8.0 : (sc & 7) / 8.0, (sc >> 3 ? sc >> 3 : 1) - 7);
+        sum += (code & 8 ? -1.0 : 1.0) * mag[code & 7] * s * x[i];
+    }
+    return sum;
+}
+
+std::vector<float> run_host(const Call& c) {
+    const int n_embd = (int) c.L.n_embd, n_ff = (int) c.L.n_ff;
+    std::vector<float> y((size_t) kRows * K * n_embd), h((size_t) n_ff);
+    for (size_t g = 0; g < c.expert.size(); ++g) {
+        const uint8_t* b = &c.blobs[(size_t) c.expert[g] * c.stride];
+        float sc[3];
+        std::memcpy(sc, b + c.L.bytes - 16, 12);
+        for (int i = c.start[g]; i < c.start[g + 1]; ++i) {
+            const float* x = &c.x[(size_t) c.tok[(size_t) i] * n_embd];
+            for (int f = 0; f < n_ff; ++f) {
+                const double gate = sc[0] * host_dot(b + f * c.L.gu_row, x, n_embd);
+                h[(size_t) f] = (float) (gate / (1.0 + std::exp(-gate)) * sc[1] * host_dot(b + c.L.up_off + f * c.L.up_row, x, n_embd));
+            }
+            for (int r = 0; r < n_embd; ++r)
+                y[(size_t) c.dst[(size_t) i] * n_embd + r] = (float) (sc[2] * host_dot(b + c.L.down_off + r * c.L.d_row, h.data(), n_ff));
+        }
+    }
+    return y;
+}
+
 void check(const char* what, bool ok) {
     std::printf("  %-52s %s\n", what, ok ? "ok" : "FAIL");
     fails += ok ? 0 : 1;
@@ -152,7 +187,8 @@ int main() {
     }
     struct Shape { int type, n_embd, n_ff; const char* name; };
     const Shape shapes[] = {{40, 2048, 512, "NVFP4 2048 x 512"}, {46, 2048, 512, "MXFP8 2048 x 512"},
-                            {40, 2304, 1152, "NVFP4 2304 x 1152"}, {46, 2304, 1152, "MXFP8 2304 x 1152"}};
+                            {40, 2304, 1152, "NVFP4 2304 x 1152"}, {46, 2304, 1152, "MXFP8 2304 x 1152"},
+                            {40, 640, 2560, "NVFP4 640 x 2560"}};
     for (const Shape& sh : shapes) {
         std::printf("%s (%d devices):\n", sh.name, ndev);
         const Call c = make(sh.type, sh.n_embd, sh.n_ff);
@@ -166,7 +202,8 @@ int main() {
             const auto y1 = run(c, 1, kLayout);
             check("device 1 == device 0 (bitwise)", !std::memcmp(y0.data(), y1.data(), y0.size() * 4));
         }
-        const auto yq = run(c, 0, kQ8);
+        const bool latent = sh.n_embd == 640;
+        const auto yq = latent ? run_host(c) : run(c, 0, kQ8);
         double max_ref = 0, sq = 0, sd = 0;
         for (size_t i = 0; i < y0.size(); ++i) {
             max_ref = std::max(max_ref, (double) std::fabs(yq[i]));
@@ -174,8 +211,9 @@ int main() {
             sd += ((double) y0[i] - yq[i]) * ((double) y0[i] - yq[i]);
         }
         const double rms = std::sqrt(sd / std::max(sq, 1e-30));
-        std::printf("    vs native_expert_grouped: rms rel %.3e (max |ref| %.3e)\n", rms, max_ref);
-        check("A16 rows within the A8 rounding of the q8_1 rows", rms < 5e-2);
+        std::printf("    vs %s: rms rel %.3e (max |ref| %.3e)\n", latent ? "the host product" : "native_expert_grouped", rms, max_ref);
+        check(latent ? "A16 rows within the FP16 rounding of the host's" : "A16 rows within the A8 rounding of the q8_1 rows",
+              rms < (latent ? 2e-3 : 5e-2));
     }
     std::printf(fails ? "FAIL\n" : "all ok\n");
     return fails ? 1 : 0;

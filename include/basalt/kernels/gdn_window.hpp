@@ -45,7 +45,8 @@ struct DecRecArgs {
     float* o = nullptr;              // dec_gdn_rec_split: the raw (pre-norm) output, laid out as y
     void* yq = nullptr;              // q8_1 of the output, token t at block t * h_v * S / 32
     int C = 0, n_embd = 0, h_k = 0, h_v = 0;
-    float eps = 0.0f;
+    float eps = 0.0f;                // the q/k L2 norm's, and the closing RMS norm's unless norm_eps is set
+    float norm_eps = 0.0f;           // > 0: the closing RMS norm's own
     // Head map (gdn_head_split.hpp): with nk > 0 the launch runs only key heads [k0, k0 + nk) and their value heads,
     // in place in the layer's full state, conv weights, gates and h (strides C, h_v).  qkv and z are then the card's
     // packed rows (qkv stride (2 nk + nv) S, z stride nv S), and y, o and yq are written packed (stride nv S).

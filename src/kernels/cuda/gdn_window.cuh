@@ -138,7 +138,7 @@ __device__ __forceinline__ HeadMap head_map(const DecRecArgs& a, int head) {
 __device__ __forceinline__ void norm_q8(const DecRecArgs& a, int t, int head, int nvl, int rank, int lane, float oc,
                                         float ss, float gam, float z) {
     const int value_dim = S * nvl, col = rank * 32 + lane;
-    const float scale = rsqrtf(ss / (float) S + a.eps);
+    const float scale = rsqrtf(ss / (float) S + (a.norm_eps > 0.0f ? a.norm_eps : a.eps));
     const float act = a.gate_act == GdnGate::Silu ? z / (1.0f + __expf(-z)) : 1.0f / (1.0f + __expf(-z));
     const float yv = oc * scale * gam * act;
     if (a.y) a.y[(size_t) t * value_dim + head * S + col] = yv;
