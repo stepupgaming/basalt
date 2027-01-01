@@ -1,7 +1,8 @@
 # ZONOS3-Small
 
-Zyphra's text-to-speech model: text in, 44.1 kHz speech out, in a voice of its own or one cloned from a recording. It does not
-chat. Its server answers one endpoint, `POST /v1/audio/speech`.
+Zyphra's speech model, in both directions. Text to 44.1 kHz speech, in a voice of its own or one cloned from a recording, and
+other sounds from a description. Sound to text: transcripts, with speakers and pauses if asked, translations, descriptions of a
+sound, and chat about it.
 
 ## Pack
 
@@ -25,8 +26,34 @@ basalt --model ZONOS3-Small-NVFP4.basalt --text-file chapter.txt --voice me.wav 
 `--voice` takes a 44.1 kHz WAV file of 1 to 240 seconds, with `--voice-text` its words. Tags in brackets (`[laugh]`) reach the
 model as written. A long text is cut into chunks at sentence ends; without a voice the later chunks clone the first.
 
+One WAV file (44.1 kHz) to text, of any length, translated, or asked about:
+
+```
+basalt --model ZONOS3-Small-NVFP4.basalt --hear talk.wav
+basalt --model ZONOS3-Small-NVFP4.basalt --hear talk.wav --translate French
+basalt --model ZONOS3-Small-NVFP4.basalt --hear talk.wav --text "How many people speak?"
+```
+
 As a server: `basalt serve ZONOS3-Small-NVFP4.basalt`. A speech model has a server of its own: it does not share an address
-with other models, and it has no stats page.
+with other models, and it has no stats page. An unknown field is refused. One request is answered at a time and others wait, also
+for a WebSocket's utterance that is still being typed. A client that hangs up ends its request.
+
+| Route | |
+| --- | --- |
+| `POST /v1/audio/speech` | text to speech |
+| `POST /v1/audio/generations` | a sound from a description (`prompt`, `max_seconds`) |
+| `POST /v1/audio/transcriptions` | what is said in a sound file |
+| `POST /v1/audio/translations` | the same in another `language` (default English) |
+| `POST /v1/chat/completions` | chat with text and sound in, text out |
+| `POST /v1/completions` | text goes on from a `prompt` |
+| `GET`, `POST /v1/audio/voices`, `DELETE /v1/audio/voices/NAME` | voices kept by name |
+| `WS /v1/audio/speech/stream` | text spoken while it is typed |
+| `WS /v1/audio/transcriptions/stream` | sound written down while it is heard |
+
+Sound files go in as WAV, and with `ffmpeg` on the server's PATH also as MP3, FLAC, Ogg, AAC, MP4 or WebM. Sound comes out as WAV or
+PCM, and with `ffmpeg` in the other formats and rates.
+
+### Speech
 
 ```
 curl http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" \
@@ -36,13 +63,48 @@ curl http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" \
 | Field | |
 | --- | --- |
 | `input` | the text |
-| `voice` | `"default"`, or `{"audio": a WAV file in base64, "text": its words}`, or a list of these, one a speaker. Any sample rate |
+| `voice` | `"default"`, the name of a kept voice, or `{"audio": a sound file in base64, "text": its words}`, or a list of these, one a speaker. Any sample rate |
+| `ref_audio`, `ref_text` | the same as one `voice` given as a sound |
+| `references` | a list of further voices, for `[speaker:2]` and on |
+| `history` | what was said before, for a fitting tone: a list of `{"text", "speaker"}`. Text only |
 | `instructions` | how to say it: a string or a list |
-| `response_format` | `wav` (default), sent when it is complete, or `pcm`: 16-bit samples, sent as they are made |
-| `seed`, `temperature`, `top_k`, `top_p`, `repetition_penalty` | sampling |
-| `max_frames`, `chunk_size`, `language`, `pauses` | the longest chunk in frames (15 a second), the characters a chunk holds, the text's language, `true` to let the model place pauses |
+| `reference_cfg`, `instruction_cfg`, `tag_cfg` | 1 to 5: how closely to keep to the voice, the instructions and the tags. Each one over 1 makes speech slower |
+| `response_format` | `wav` (default), `pcm`, `mp3`, `opus`, `aac`, `flac` |
+| `sample_rate` | 8000 to 48000; default 44100, and 48000 for `opus` |
+| `stream`, `stream_format` | `stream: true` sends the sound as it is made (always so for `pcm`); `stream_format: "sse"` sends it as events, in base64 |
+| `seed`, `temperature`, `top_k`, `top_p`, `repetition_penalty` | sampling. `top_p` is 0.5 by default, as in Zyphra's server |
+| `max_frames` or `max_seconds`, `chunk_size`, `language`, `pauses` | the longest chunk in frames (15 a second) or seconds, the characters a chunk holds, the text's language, `true` to let the model place pauses |
 
-One request is spoken at a time; others wait. A client that hangs up ends its request.
+### Transcription
+
+```
+curl http://127.0.0.1:8080/v1/audio/transcriptions -F file=@talk.mp3 -F speaker_labels=true
+```
+
+Form fields: `file`; `prompt`, words or names that may come up; `instructions`; `speaker_labels` (`[speaker:1]`); `pauses`
+(`[pause:0.85]`); `response_format` `json` or `text`; `stream`; `max_new_tokens` and the sampling fields. A sound over five minutes is
+heard in windows. There are no word times.
+
+### Chat
+
+OpenAI's messages, with `input_audio` parts in user messages and a text answer; `logprobs`, `stream` and `stream_options` work, tools
+do not. `"task": "caption"` describes the sound; on speech it may write down the words instead unless it is asked a question.
+Temperature is 1 by default here, as in Zyphra's server.
+
+### Voices
+
+`POST /v1/audio/voices` takes a form: `audio_sample` (1 to 240 seconds), `name`, `consent` and `ref_text`, the words said in it. Voices
+are files in the cache folder (`~/.cache/basalt/voices`) and outlive the server.
+
+### WebSockets
+
+The first message is `{"type": "session.config", ...}`, and `session.configured` answers it. For speech it holds the fields above but
+`input`, and `lookahead` (0 to 3 words the voice waits for); then `{"type": "input.text", "text"}` as often as wanted and
+`{"type": "input.done"}`. Back come `audio.start`, the sound in binary messages, `audio.done` and `session.done`.
+
+For transcription it holds `sample_rate` (16000), `chunk_seconds` (2), `max_seconds` (300) and `instructions`; the sound follows in
+binary messages, 16-bit little-endian, one channel, then `input.done`. Back come `transcript.text.delta`, `transcript.text.done` and
+`session.done`. Its `input_tokens` leave out the sound. `session.close` ends either.
 
 ## Architecture
 
@@ -68,8 +130,15 @@ On an RTX 5060 Ti (16 GB), with a quarter of the experts on the card:
 | Speech | 1.1 to 1.2 times real time |
 | First sound, with a voice of about 8 seconds | 0.8 to 1.4 s |
 | First sound, with a voice of 4 minutes | 9 s |
+| Transcription | 3 to 5 times real time; 302 s of speech in 78 s |
+| Text | 12 to 14 tokens a second |
 | Load from an NVMe drive | 31 s |
 
 ## Limits
 
 One card, one request at a time, 16,384 rows of context (text, voices and the chunk's own frames).
+
+Not here, though Zyphra's server has it: going on from a recording in its own sound, and `history` turns with sound (both need the
+codec's encoder, which the pack does not hold); writing out numbers and dates before speaking (`language` only joins lines).
+
+Sounds from a description are hit and miss: of four tried, a cheering crowd came out clear, a piano roughly, rain and a dog did not.
