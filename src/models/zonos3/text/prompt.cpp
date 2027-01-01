@@ -98,20 +98,6 @@ void check_speaker(int k) {
     }
 }
 
-Row text_row(int32_t id) {
-    Row row;
-    row.fill(kAudioPad);
-    row[kCodebooks] = id;
-    return row;
-}
-
-Row audio_row(const int32_t* codes) {
-    Row row;
-    std::copy(codes, codes + kCodebooks, row.begin());
-    row[kCodebooks] = kTextPad;
-    return row;
-}
-
 void push_text(std::vector<Op>& ops, std::vector<int32_t> ids) {  // _text
     if (!ids.empty()) ops.push_back(text_op(std::move(ids)));
 }
@@ -196,6 +182,20 @@ std::optional<std::vector<std::pair<int, std::string>>> speaker_turns(const U32&
 }
 
 }  // namespace
+
+Row text_row(int32_t id) {
+    Row row;
+    row.fill(kAudioPad);
+    row[kCodebooks] = id;
+    return row;
+}
+
+Row audio_row(const int32_t* codes) {
+    Row row;
+    std::copy(codes, codes + kCodebooks, row.begin());
+    row[kCodebooks] = kTextPad;
+    return row;
+}
 
 // --- text preparation
 int pause_bucket(double seconds) {  // bisect_right(PAUSE_EDGES, seconds + 1e-9)
@@ -306,6 +306,64 @@ bool has_speaker_tags(const std::string& text) {
     return std::any_of(found.begin(), found.end(), [](const Surface& m) { return !m.pause; });
 }
 
+namespace {
+
+// Calls fn(begin, end, acting tag) for each match of \[[^\[\]\n]{1,60}\]; a tag with an id of its own is no acting tag.
+template <class Fn>
+void bracket_tags(const U32& s, Fn fn) {
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != U'[') continue;
+        const size_t n = run_length(s, i + 1, 60, [](char32_t c) { return c != U'[' && c != U']' && c != U'\n'; });
+        if (n < 1 || n > 60 || at(s, i + 1 + n) != U']') continue;
+        Surface m;
+        const size_t end = i + n + 2;
+        fn(i, end, !(surface_at(s, i, m) && m.end == end));
+        i = end - 1;
+    }
+}
+
+}  // namespace
+
+std::string without_tags(const std::string& text) {
+    const U32 s = to_utf32(text);
+    U32 bare, out;
+    size_t pos = 0;
+    bracket_tags(s, [&](size_t begin, size_t end, bool acting) {
+        if (!acting) return;
+        bare.append(s, pos, begin - pos);
+        bare += U' ';
+        pos = end;
+    });
+    bare.append(s, pos);
+    for (size_t i = 0; i < bare.size();) {   // a run of blanks is one space, and none before a punctuation mark
+        const size_t n = run_length(bare, i, bare.size(), [](char32_t c) { return c == U' ' || c == U'\t'; });
+        if (n == 0) {
+            const char32_t c = bare[i++];
+            if (std::u32string_view(U",.!?;:").find(c) != std::u32string_view::npos)
+                while (!out.empty() && out.back() == U' ') out.pop_back();
+            out += c;
+            continue;
+        }
+        if (n > 1) out += U' ';
+        else out += bare[i];
+        i += n;
+    }
+    return to_utf8(strip(out));
+}
+
+bool has_tags(const std::string& text) {
+    bool found = false;
+    bracket_tags(to_utf32(text), [&](size_t, size_t, bool acting) { found = found || acting; });
+    return found;
+}
+
+std::string special_surface(int32_t id) {
+    if (id >= speaker_id(1) && id <= speaker_id(16)) return "[speaker:" + std::to_string(id - speaker_id(0)) + "]";
+    if (id >= backchannel_id(1) && id <= backchannel_id(16)) return "[backchannel:speaker:" + std::to_string(id - backchannel_id(0)) + "]";
+    if (id >= pause_id(1) && id <= pause_id(10)) return pause_surface(id - pause_id(0));
+    return "";
+}
+
 // --- prompt rows
 Op text_op(std::vector<int32_t> ids) {
     Op op;
@@ -408,6 +466,22 @@ Rows build_rows(const std::vector<Op>& ops, int max_rows) {
 }
 
 // --- programs
+AudioControls Program::audio_controls() const { throw std::logic_error("the program samples no sound"); }
+void Program::on_audio(const int32_t*, ProgramEvents&) { throw std::logic_error("the program samples no sound"); }
+TextMask Program::text_mask() const { throw std::logic_error("the program samples no text"); }
+void Program::on_text(int32_t, ProgramEvents&) { throw std::logic_error("the program samples no text"); }
+
+Rows Program::take_pending() {
+    Rows rows;
+    rows.n = (int) pending.size();
+    rows.tokens.reserve((size_t) rows.n * kRowWidth);
+    for (const Row& row : pending) rows.tokens.insert(rows.tokens.end(), row.begin(), row.end());
+    rows.ctx = std::move(pending_ctx);
+    pending.clear();
+    pending_ctx.clear();
+    return rows;
+}
+
 AudioSpan::AudioSpan(int max_frames, std::vector<int32_t> prefix)
     : prefix_(std::move(prefix)), f0_((int) (prefix_.size() / kCodebooks)) {
     if (max_frames < 1) throw std::invalid_argument("max_frames must be >= 1");
@@ -460,7 +534,7 @@ AudioOnce::AudioOnce(int max_frames, std::vector<int32_t> prefix) : span_(max_fr
     max_rows = max_frames + kCodebooks;
 }
 
-Mode AudioOnce::mode() const { return span_.complete() ? Mode::Done : Mode::Audio; }
+Mode AudioOnce::mode() { return span_.complete() ? Mode::Done : Mode::Audio; }
 
 AudioControls AudioOnce::audio_controls() const { return span_.controls(); }
 
@@ -484,22 +558,23 @@ std::vector<std::pair<int, std::string>> checked_turns(std::vector<std::pair<int
 }  // namespace
 
 TurnsTts::TurnsTts(const TextTokenizer& tokenizer, std::vector<std::pair<int, std::string>> turns,
-                   std::optional<int> max_frames)
-    : tokenizer_(tokenizer), turns_(checked_turns(std::move(turns))), left_(max_frames),
-      span_(next_span(turns_[0].second)) {
+                   std::optional<int> max_frames, std::vector<int> frames)
+    : tokenizer_(tokenizer), turns_(checked_turns(std::move(turns))), frames_(std::move(frames)), left_(max_frames), span_(1) {
+    if (frames_.empty())
+        for (const auto& turn : turns_) frames_.push_back(chunk_max_frames(turn.second));
+    if (frames_.size() != turns_.size()) throw std::invalid_argument("a frame budget for each turn is needed");
+    span_ = next_span();
     // every turn's span, plus the rows written for the turns after the first
-    for (const auto& turn : turns_) {
-        max_rows += chunk_max_frames(turn.second) + kCodebooks +
-            (int) chat_text_ids(tokenizer_, turn.second).size() + 5;
-    }
+    for (size_t i = 0; i < turns_.size(); ++i)
+        max_rows += frames_[i] + kCodebooks + (int) chat_text_ids(tokenizer_, turns_[i].second).size() + 5;
 }
 
-AudioSpan TurnsTts::next_span(const std::string& text) const {
-    const int budget = chunk_max_frames(text);
+AudioSpan TurnsTts::next_span() const {
+    const int budget = frames_[index_];
     return AudioSpan(left_ ? std::min(budget, *left_) : budget);
 }
 
-Mode TurnsTts::mode() const { return done_ ? Mode::Done : Mode::Audio; }
+Mode TurnsTts::mode() { return done_ ? Mode::Done : Mode::Audio; }
 
 AudioControls TurnsTts::audio_controls() const { return span_.controls(); }
 
@@ -525,33 +600,23 @@ void TurnsTts::on_audio(const int32_t* codes, ProgramEvents& events) {
     for (const auto id : chat_text_ids(tokenizer_, text)) pending.push_back(text_row(id));
     pending.push_back(text_row(kAssistant));
     pending.push_back(text_row(kAudio));
-    span_ = next_span(text);
+    span_ = next_span();
 }
 
-// --- task prompts
-Prompt tts_prompt(const TextTokenizer& tokenizer, const std::string& text, const std::vector<Reference>& voices,
+// --- the speech prompts
+namespace {
+
+using Turns = std::optional<std::vector<std::pair<int, std::string>>>;
+
+Prompt one_prompt(const TextTokenizer& tokenizer, const Appearance& order, const std::string& text, const Turns& turns,
+                  const std::vector<int>& turn_frames, const std::vector<Reference>& voices, bool with_voices,
                   const std::vector<std::string>& instructions, bool pauses, const std::vector<HistoryTurn>& history,
                   std::optional<int> max_frames, int x_tts) {
-    const Appearance order = by_appearance(text, voices.size(), history);
-    const U32 body = to_utf32(order.text);
-    const auto marks = surfaces(body);
-    pauses = pauses || std::any_of(marks.begin(), marks.end(), [](const Surface& m) {
-        return m.pause && pause_bucket(m.p) != 0;
-    });
-    std::optional<std::vector<std::pair<int, std::string>>> turns;
-    if (pauses && std::any_of(marks.begin(), marks.end(), [](const Surface& m) { return !m.pause && !m.backchannel; })) {
-        turns = speaker_turns(body, marks);
-        if (!turns) {
-            throw std::invalid_argument(
-                "with pause tags or pauses on, text with speaker tags must open with a speaker tag and give every "
-                "turn some text");
-        }
-    }
     Prompt prompt;
     auto& ops = prompt.ops;
     ops.push_back(text_op({kSystem, kTaskTts}));
     if (pauses) ops.push_back(text_op({kPauses}));
-    for (size_t k = 1; k <= order.voices.size(); ++k) {  // _references
+    for (size_t k = 1; with_voices && k <= order.voices.size(); ++k) {
         const auto& voice = voices[order.voices[k - 1]];
         check_speaker((int) k);
         ops.push_back(text_op({speaker_id((int) k)}));
@@ -559,7 +624,7 @@ Prompt tts_prompt(const TextTokenizer& tokenizer, const std::string& text, const
         ops.push_back(text_op({kAudio}));
         ops.push_back(ctx_op(voice, x_tts));
     }
-    prompt.cut = voices.empty() ? 0 : (int) ops.size();
+    prompt.cut = voices.empty() || !with_voices ? 0 : (int) ops.size();
     for (const auto& instruction : instructions) push_text(ops, chat_text_ids(tokenizer, " " + instruction));
     for (size_t i = 0; i < history.size(); ++i) {
         const auto& [speaker, turn_text] = order.history[i];
@@ -578,14 +643,72 @@ Prompt tts_prompt(const TextTokenizer& tokenizer, const std::string& text, const
         ops.push_back(text_op({kUser, speaker_id(k)}));
         push_text(ops, chat_text_ids(tokenizer, first));
         ops.push_back(text_op({kAssistant, kAudio}));
-        prompt.program = std::make_unique<TurnsTts>(tokenizer, std::move(*turns), max_frames);
+        prompt.program = std::make_unique<TurnsTts>(tokenizer, *turns, max_frames, turn_frames);
         return prompt;
     }
     ops.push_back(text_op({kUser}));
-    push_text(ops, chat_text_ids(tokenizer, order.text));
+    push_text(ops, chat_text_ids(tokenizer, text));
     ops.push_back(text_op({kAssistant, kAudio}));
-    prompt.program = std::make_unique<AudioOnce>(max_frames && *max_frames ? *max_frames : chunk_max_frames(order.text));
+    prompt.program = std::make_unique<AudioOnce>(max_frames && *max_frames ? *max_frames : chunk_max_frames(text));
     return prompt;
+}
+
+}  // namespace
+
+Prompt tts_prompt(const TextTokenizer& tokenizer, const std::string& text, const std::vector<Reference>& voices,
+                  const std::vector<std::string>& instructions, bool pauses, const std::vector<HistoryTurn>& history,
+                  std::optional<int> max_frames, int x_tts) {
+    return std::move(tts_prompts(tokenizer, text, voices, instructions, pauses, history, max_frames, x_tts, {}).front());
+}
+
+std::vector<Prompt> tts_prompts(const TextTokenizer& tokenizer, const std::string& text, const std::vector<Reference>& voices,
+                                const std::vector<std::string>& instructions, bool pauses, const std::vector<HistoryTurn>& history,
+                                std::optional<int> max_frames, int x_tts, const Guidance& guidance) {
+    const Appearance order = by_appearance(text, voices.size(), history);
+    const U32 body = to_utf32(order.text);
+    const auto marks = surfaces(body);
+    pauses = pauses || std::any_of(marks.begin(), marks.end(), [](const Surface& m) {
+        return m.pause && pause_bucket(m.p) != 0;
+    });
+    std::optional<std::vector<std::pair<int, std::string>>> turns;
+    if (pauses && std::any_of(marks.begin(), marks.end(), [](const Surface& m) { return !m.pause && !m.backchannel; })) {
+        turns = speaker_turns(body, marks);
+        if (!turns) {
+            throw std::invalid_argument(
+                "with pause tags or pauses on, text with speaker tags must open with a speaker tag and give every "
+                "turn some text");
+        }
+    }
+    std::vector<int> turn_frames;
+    if (turns)
+        for (const auto& turn : *turns) turn_frames.push_back(chunk_max_frames(turn.second));
+    const std::optional<int> frames = max_frames && *max_frames ? max_frames : std::nullopt;
+    const auto prompt = [&](const std::string& words, const Turns& said, bool with_voices, const std::vector<std::string>& how) {
+        return one_prompt(tokenizer, order, words, said, turn_frames, voices, with_voices, how, pauses, history,
+                          turns ? max_frames : frames.value_or(chunk_max_frames(order.text)), x_tts);
+    };
+    std::vector<Prompt> out;
+    out.push_back(prompt(order.text, turns, true, instructions));
+    const auto twin = [&](float scale, Prompt p) {
+        p.weight = scale - 1.0f;
+        out.push_back(std::move(p));
+    };
+    for (const float scale : {guidance.reference, guidance.instruction, guidance.tag})
+        if (!(scale >= 1.0f && scale <= kMaxGuidance)) throw std::invalid_argument("a guidance scale must be from 1 (off) to 5");
+    if (guidance.reference > 1.0f && !voices.empty()) twin(guidance.reference, prompt(order.text, turns, false, instructions));
+    if (guidance.instruction > 1.0f && !instructions.empty()) twin(guidance.instruction, prompt(order.text, turns, true, {}));
+    if (guidance.tag > 1.0f && has_tags(order.text)) {
+        const std::string bare = without_tags(order.text);
+        Turns bare_turns;
+        if (turns) {
+            const U32 words = to_utf32(bare);
+            bare_turns = speaker_turns(words, surfaces(words));
+        }
+        // a turn that was nothing but a tag leaves no twin that stays beside the request
+        if (!bare.empty() && (!turns || (bare_turns && bare_turns->size() == turns->size())))
+            twin(guidance.tag, prompt(bare, bare_turns, true, instructions));
+    }
+    return out;
 }
 
 }  // namespace basalt::models::zonos3

@@ -39,7 +39,8 @@ credentials and prompt data. Review any backtraces for sensitive values before s
 | `--eos-ids` | engine | the pack's | The end-of-turn tokens. |
 | `--text TEXT`, `--text-file FILE`, `--out FILE` | CLI | | ZONOS 3. The words to speak. `[speaker:N]` speaks on in the Nth `--voice`; other tags in brackets are sounds and moods. `--text-file` reads them from a UTF-8 file. `--out` is the WAV written: 44.1 kHz, 16 bits, one channel. |
 | `--voice FILE`, `--voice-text TEXT` | CLI | | ZONOS 3. Speak in the voice of this 44.1 kHz WAV (1 second to 4 minutes); repeat it for `[speaker:2]` and on. `--voice-text` after it gives the words said in it, which brings the speech closer to the voice. |
-| `--instructions TEXT` | CLI | | ZONOS 3. How to speak, in words, such as "calm and slow"; may be repeated. |
+| `--instructions TEXT` | CLI | | ZONOS 3. How to speak, in words, such as "calm and slow"; may be repeated. With `--hear`: how to write it down. |
+| `--hear FILE`, `--translate LANGUAGE` | CLI | | ZONOS 3. Print what is said in this 44.1 kHz WAV, of any length. `--translate` prints it in another language; `--text` asks a question about the sound instead (at most 5 minutes of it). |
 | `--image FILE`, `--image-at N`, `--image-pad-id ID` | CLI, serve | | A picture for the one-shot prompt: its embedding block goes before the prompt token at index N (every `--image` needs an `--image-at`; they rise and stay inside the prompt). `--image-pad-id` is the prompt token that stands for a picture's rows (`--serve`; default the pack's). |
 | `--vision-external` | serve | off | The server takes images whose embeddings come from `basalt-vision --model FILE` (the server's `vision` with a GPU number starts it). |
 | `--list-flags` | engine | | Print the flags this build accepts and exit, touching no GPU; the server asks for them to check a config. |

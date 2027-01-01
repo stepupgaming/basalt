@@ -74,6 +74,19 @@ U32 to_utf32(std::string_view text) {
     return out;
 }
 
+std::string replace_bad_utf8(std::string_view text) {
+    U32 out;
+    const auto* s = (const uint8_t*) text.data();
+    for (size_t i = 0; i < text.size();) {
+        size_t len = 1;
+        uint32_t c = s[i] < 0x80 ? s[i] : decode_cp(s, text.size(), i, len);
+        if ((c >= 0xD800 && c < 0xE000) || c > 0x10FFFF) c = 0xFFFD;
+        out.push_back((char32_t) c);
+        i += len;
+    }
+    return to_utf8(out);
+}
+
 std::string to_utf8(std::u32string_view s) {
     std::string out;
     out.reserve(s.size());

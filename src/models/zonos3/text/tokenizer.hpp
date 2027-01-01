@@ -23,6 +23,8 @@ public:
     /// The tokenizer's ids, without the model's offset. Added tokens in the text become their id. Throws
     /// std::invalid_argument on text that is not UTF-8. One thread encodes at a time.
     std::vector<int32_t> encode(std::string_view text) const;
+    /// What one of its ids writes; may end inside a character. Nothing for an id it does not have.
+    std::string bytes(int32_t id) const { return id >= 0 && (size_t) id < vocab_size() ? bpe_.token_bytes(id) : std::string(); }
 
 private:
     mutable program::Tokenizer bpe_;   // encoding fills its cache

@@ -311,6 +311,8 @@
 "  --voice FILE         speak in the voice of this 44.1 kHz WAV, 1 s to 4 min; again for a second speaker\n"
 "  --voice-text TEXT    the words said in the --voice before it\n"
 "  --instructions TEXT  how to speak, in words; may be repeated\n"
+"  --hear FILE          write down what is said in this 44.1 kHz WAV; with --text, answer that about it\n"
+"  --translate LANGUAGE with --hear: in this language, such as English\n"
 "  --image FILE         a picture for the one-shot prompt: its embedding block goes before the prompt\n"
 "                       token at --image-at N (every --image needs one; they rise and stay inside the prompt)\n"
 "  --image-at N         the prompt index of the --image before it\n"

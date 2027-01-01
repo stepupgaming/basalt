@@ -460,7 +460,13 @@ voice-text.help = "the words said in the --voice before it"
 voice-text.doc_in = "voice"
 instructions.flag = {value = "TEXT", type = "string", models = ["zonos3"], by_hand = true}
 instructions.help = "how to speak, in words; may be repeated"
-instructions.doc = {binary = "CLI", default = "", text = "ZONOS 3. How to speak, in words, such as \"calm and slow\"; may be repeated."}
+instructions.doc = {binary = "CLI", default = "", text = "ZONOS 3. How to speak, in words, such as \"calm and slow\"; may be repeated. With `--hear`: how to write it down."}
+hear.flag = {value = "FILE", type = "string", models = ["zonos3"], by_hand = true}
+hear.help = "write down what is said in this 44.1 kHz WAV; with --text, answer that about it"
+hear.doc = {binary = "CLI", default = "", text = "ZONOS 3. Print what is said in this 44.1 kHz WAV, of any length. `--translate` prints it in another language; `--text` asks a question about the sound instead (at most 5 minutes of it)."}
+translate.flag = {value = "LANGUAGE", type = "string", models = ["zonos3"], by_hand = true}
+translate.help = "with --hear: in this language, such as English"
+translate.doc_in = "hear"
 image.flag = {value = "FILE", type = "string", by_hand = true}
 image.help = "a picture for the one-shot prompt: its embedding block goes before the prompt\ntoken at --image-at N (every --image needs one; they rise and stay inside the prompt)"
 image.doc = {binary = "CLI, serve", default = "", text = "A picture for the one-shot prompt: its embedding block goes before the prompt token at index N (every `--image` needs an `--image-at`; they rise and stay inside the prompt). `--image-pad-id` is the prompt token that stands for a picture's rows (`--serve`; default the pack's)."}

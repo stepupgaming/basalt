@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "models/zonos3/text/speech.hpp"
@@ -48,9 +50,22 @@ struct FakeModel : Backend {
         for (int c = 0; c < kCodebooks; ++c) out[c * kAudioVocab + code_of(sampled, c)] = 10.0f;
         if (end >= 0 && row == end) out[kEoa] = 40.0f;
     }
-    bool begin(const Rows& prompt, int max_rows, float* out, std::string& err) override {
-        calls.push_back("begin");
+    std::vector<std::vector<int32_t>> twins;    // rows fed to each lane after the first
+    std::vector<std::pair<std::string, bool>> words;   // what more_text() gives, and whether it is the end
+    size_t word = 0;
+
+    bool more_text(bool, std::string& text, bool& end, std::string&) override {
+        if (word < words.size()) std::tie(text, end) = words[word++];
+        return true;
+    }
+    bool begin(int lane, int, const Rows& prompt, int max_rows, float* out, std::string& err) override {
+        calls.push_back(lane ? "twin" : "begin");
         if (fail == "begin") { err = "no memory"; return false; }
+        if (lane) {   // a twin that likes another code: guidance pushes the request away from it
+            twins.emplace_back(prompt.tokens);
+            std::fill(out, out + (size_t) kCodebooks * kAudioVocab, 0.0f);
+            return true;
+        }
         prompts.push_back(prompt);
         limits.push_back(max_rows);
         fed.emplace_back();
@@ -60,9 +75,20 @@ struct FakeModel : Backend {
         logits(out);
         return true;
     }
-    bool step(const int32_t* rows, int n, float* out, std::string& err) override {
+    bool step(int lane, const Rows& rows, float* out, std::string& err) override {
         if (fail == "step") { err = "the card is gone"; return false; }
-        fed.back().insert(fed.back().end(), rows, rows + (size_t) n * kRowWidth);
+        if (lane) {
+            auto& twin = twins[(size_t) lane - 1];
+            twin.insert(twin.end(), rows.tokens.begin(), rows.tokens.end());
+            std::fill(out, out + (size_t) kCodebooks * kAudioVocab, 0.0f);
+            return true;
+        }
+        const int n = rows.n;
+        fed.back().insert(fed.back().end(), rows.tokens.begin(), rows.tokens.end());
+        if (!words.empty() && fed.back().size() == rows.tokens.size()) {   // a live text's first words
+            logits(out);
+            return true;
+        }
         widest = std::max(widest, n);
         ++sampled;
         ++row;
@@ -311,10 +337,83 @@ void endings(const TextTokenizer& tokenizer) {
     CHECK(result.status == SpeechStatus::Cancelled && result.error.empty() && model.fed[0].size() == 5 * (size_t) kRowWidth);
 }
 
+// The twins are fed the request's own codes, and only the request's frames are heard.
+void guidance(const TextTokenizer& tokenizer) {
+    FakeModel model;
+    model.spans = {20};
+    SpeechRequest request = request_of("Hello there.");
+    request.voices = {voice_of(4)};
+    request.instructions = {"A calm voice."};
+    request.guidance = {1.4f, 2.0f, 1.5f};   // no tag in the text: no twin for it
+    const SpeechResult result = speak(tokenizer, request, model);
+    CHECK(result.status == SpeechStatus::Done && result.frames == 20);
+    CHECK((model.calls == Calls{"begin", "twin", "twin", "end 0/1"}));
+    check_frames(model.frames[0], 20);
+    for (const auto& twin : model.twins) {
+        CHECK(twin.size() > model.fed[0].size());
+        CHECK(std::equal(model.fed[0].rbegin(), model.fed[0].rend(), twin.rbegin()));
+    }
+    FakeModel off;
+    off.spans = {20};
+    request.guidance = {};
+    (void) speak(tokenizer, request, off);
+    CHECK((off.calls == Calls{"begin", "end 0/1"}));
+    request.guidance.tag = 0.5f;
+    CHECK(speak(tokenizer, request, off).status == SpeechStatus::BadRequest);
+}
+
+void generated_sound(const TextTokenizer& tokenizer) {
+    for (const char* text : {" Rain on a tin roof. ", ""}) {
+        FakeModel model;
+        model.spans = {12};
+        SpeechRequest request = request_of(text);
+        request.task = SpeechTask::Generate;
+        const SpeechResult result = speak(tokenizer, request, model);
+        CHECK(result.status == SpeechStatus::Done && result.frames == 12);
+        const Rows& prompt = model.prompts[0];
+        CHECK(prompt.tokens[kCodebooks] == (*text ? kSystem : kBos));
+        CHECK(prompt.tokens[(size_t) prompt.n * kRowWidth - 1] == (*text ? kAudio : kEos));
+    }
+}
+
+std::vector<int32_t> text_column(const std::vector<int32_t>& rows) {
+    std::vector<int32_t> out;
+    for (size_t i = kCodebooks; i < rows.size(); i += kRowWidth) out.push_back(rows[i]);
+    return out;
+}
+
+// Words that come while others are spoken: one sequence, its chunks joined by <more>, the last one marked.
+void live_text(const TextTokenizer& tokenizer) {
+    FakeModel model;
+    model.spans = {15, 18};
+    model.words = {{"One two", false}, {" three ", false}, {"four", false}, {" five.", true}};
+    SpeechRequest request = request_of("");
+    request.task = SpeechTask::Live;
+    request.live.lookahead = 0;
+    const SpeechResult result = speak(tokenizer, request, model);
+    CHECK(result.status == SpeechStatus::Done && result.error.empty() && result.chunks == 1);
+    CHECK((model.calls == Calls{"begin", "end 0/1"}));
+    const std::vector<int32_t> fed = text_column(model.fed[0]);
+    CHECK(fed.front() == kUser);
+    CHECK(std::count(fed.begin(), fed.end(), kMore) == 1);
+    CHECK(std::count(fed.begin(), fed.end(), kAudio) == 2);
+    CHECK(std::count(fed.begin(), fed.end(), kEot) == 1);
+    CHECK(std::count(fed.begin(), fed.end(), kAssistant) == 1);
+    CHECK(result.frames == 15 + 18);
+
+    FakeModel silent;
+    silent.spans = {5};
+    silent.words = {{"  ", true}};
+    CHECK(speak(tokenizer, request, silent).status == SpeechStatus::Failed && silent.calls.size() == 1);
+}
+
 }  // namespace
 
 int main() {
     const TextTokenizer tokenizer = make_tokenizer();
+    guidance(tokenizer);
+    generated_sound(tokenizer);
+    live_text(tokenizer);
     one_chunk(tokenizer);
     length_stop(tokenizer);
     first_chunk_is_the_voice(tokenizer);

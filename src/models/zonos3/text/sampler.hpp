@@ -13,7 +13,7 @@ namespace basalt::models::zonos3 {
 struct Sampling {
     float temperature = 0.75f;         ///< <= 0: the largest logit (the lowest id on a tie)
     int top_k = 80;                    ///< 0 = no limit; never more than kMaxCandidates
-    float top_p = 0.69f;               ///< 1 = off; an id is kept while the mass before it is within top_p
+    float top_p = 0.5f;             ///< 1 = off; an id is kept while the mass before it is within top_p
     float repetition_penalty = 2.4f;   ///< codebooks 0..5, over the last kPenaltyWindow sampled rows
 };
 

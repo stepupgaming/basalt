@@ -61,8 +61,7 @@ struct Layer {
     // recurrent
     const uint16_t *alpha = nullptr, *beta = nullptr;
     const float *dt = nullptr, *ssm_a = nullptr, *conv = nullptr, *gamma = nullptr;
-    float* state[2] = {};
-    int at = 0;   // the state the rows so far left
+    std::vector<float*> state;   // lane i's after the rows so far is state[i]; the last is where the next one goes
     // feed-forward: dense, or the routed experts' projections
     const uint8_t *ff_gate = nullptr, *ff_up = nullptr, *ff_down = nullptr;
     const uint8_t *latent_down = nullptr, *latent_up = nullptr;
@@ -79,12 +78,15 @@ struct Backbone::Impl {
     cudaStream_t stream = nullptr;
 
     int n_layers = 0, full_every = 0;
-    int64_t context = 0, pos = 0, n_logits = 0;
+    int64_t context = 0, n_logits = 0, n_text = 0;
+    int64_t share = 0;             // the rows of `context` each lane has
+    std::vector<int64_t> pos;      // of each lane
+    int lanes = 1, lane = 0;       // the most, and the one whose rows are being read
     float eps = 0, theta = 0, cap = 0;
 
     const uint16_t *audio0 = nullptr, *audio1 = nullptr, *text = nullptr;
     const float *queries = nullptr, *out_norm = nullptr;
-    const uint8_t* head = nullptr;
+    const uint8_t *head = nullptr, *text_head = nullptr;
     std::vector<Layer> layers;
 
     // a chunk's rows
@@ -135,7 +137,7 @@ struct Backbone::Impl {
     void attention(const Layer& l, int T, float* y, wg::Epilogue e);
     void recurrent(Layer& l, int T, float* y, wg::Epilogue e);
     void feed_forward(const Layer& l, int index, int T, float* y);
-    void chunk(const RowBatch& r, int64_t from, int T, float* out, bool every_row);
+    void chunk(const RowBatch& r, int64_t from, int T, float* out, bool every_row, Head which);
 };
 
 namespace {
@@ -211,6 +213,8 @@ void Backbone::Impl::load(const core::ModelFile& file, const BackboneOptions& o)
     context = std::min<int64_t>(o.context, (int64_t) num("context_length"));
     const uint64_t audio_ids = (uint64_t) num("audio.codebook_size") + 2, text_ids = (uint64_t) num("vocab_size") + 1;   // and the padding id
     n_logits = (int64_t) (num("audio.codebook_count") * (double) audio_ids);
+    n_text = (int64_t) text_ids - 1;
+    lanes = std::max(1, o.lanes);
 
     check(cudaStreamCreate(&stream), "stream");
     core::Loader loader;
@@ -233,6 +237,7 @@ void Backbone::Impl::load(const core::ModelFile& file, const BackboneOptions& o)
     queries = f32("attn_res_query.weight", {kWidth, (uint64_t) (2 * n_layers + 1)});
     out_norm = f32("output_norm.weight", {kWidth});
     head = q8("output.weight", n_logits, kWidth);
+    text_head = q8("output_text.weight", n_text, kWidth);
     layers.resize((size_t) n_layers);
     for (int i = 0; i < n_layers; ++i) {
         Layer& l = layers[(size_t) i];
@@ -257,7 +262,7 @@ void Backbone::Impl::load(const core::ModelFile& file, const BackboneOptions& o)
             l.ssm_a = f32(p + "ssm_a", {kValueHeads});
             l.conv = f32(p + "ssm_conv1d.weight", {4, kConv});
             l.gamma = f32(p + "ssm_norm.weight", {kState});
-            for (float*& s : l.state) s = make<float>(kStateFloats);
+            for (int s = 0; s <= lanes; ++s) l.state.push_back(make<float>(kStateFloats));
         }
         if (i == 0) {
             l.ff_gate = q8(p + "ffn_gate.weight", kDenseFf, kWidth);
@@ -347,7 +352,7 @@ void Backbone::Impl::make_buffers(bool count) {
     expert_x = make<uint16_t>(T * kLatent);
     expert_h = make<uint16_t>(pairs * kExpertFf);
     expert_y = make<float>(pairs * kLatent);
-    logits = make<float>((size_t) kHeadRows * n_logits);
+    logits = make<float>((size_t) kHeadRows * std::max(n_logits, n_text));
     if (count) {
         const size_t n = (size_t) (n_layers - 1) * kExperts;
         tally = make<uint32_t>(n);
@@ -360,7 +365,7 @@ void Backbone::Impl::make_buffers(bool count) {
     h_ids = make_host<int32_t>(T * kContextIds);
     h_over = make_host<int32_t>(T);
     h_given = make_host<float>(T * kWidth);
-    h_logits = make_host<float>((size_t) kHeadRows * n_logits);
+    h_logits = make_host<float>((size_t) kHeadRows * std::max(n_logits, n_text));
 
     // every product's shape once, for the workspace they share
     const auto need = [&](int64_t K, std::initializer_list<int64_t> rows) {
@@ -383,6 +388,7 @@ void Backbone::Impl::make_buffers(bool count) {
     need(kWidth, {kLatent});
     need(kLatent, {kWidth});
     need(kWidth, {n_logits});
+    need(kWidth, {n_text});
     constexpr size_t parts = (kChunk + wg::kRows - 1) / wg::kRows;
     ws.partial_floats *= parts;
     ws.tickets_n *= parts;
@@ -410,15 +416,17 @@ void Backbone::Impl::product(const uint8_t* w, int64_t rows, int64_t K, const vo
 void Backbone::Impl::attention(const Layer& l, int T, float* y, wg::Epilogue e) {
     product(l.qkv, kAttnRows, kWidth, act, wide, T);
     k::bf16_rows_dot(normed, l.head_gate, small, T, kHeads, kWidth, stream);
-    attn_prep(wide, l.q_scale, 1e-6f, theta, pos, wide2, l.k_cache, l.v_cache, T, stream);
+    const int64_t at = pos[(size_t) lane];
+    const size_t first = (size_t) (lane * share) * kKvHeads * kHeadDim;   // a cell holds every head's row
+    attn_prep(wide, l.q_scale, 1e-6f, theta, at, wide2, l.k_cache + first, l.v_cache + first, T, stream);
     k::GqaWindowSeg s;
-    s.k_cache = l.k_cache;
-    s.v_cache = l.v_cache;
-    s.pos0 = pos;
+    s.k_cache = l.k_cache + first;
+    s.v_cache = l.v_cache + first;
+    s.pos0 = at;
     s.T = T;
-    s.hi = pos + T;
-    s.window = context;
-    s.cap = context;
+    s.hi = at + T;
+    s.window = share;
+    s.cap = share;
     s.causal = true;
     k::gqa_window_attn_segs(wide2, kHeads, kKvHeads, kHeadDim, &s, 1, attn_scratch, context, attn, stream);
     head_gate(attn, small, T, stream);
@@ -439,8 +447,8 @@ void Backbone::Impl::recurrent(Layer& l, int T, float* y, wg::Epilogue e) {
     gemm(c, act, T);
     for (int t = 0; t < T; t += k::kDecMaxT) {
         k::DecRecArgs a;
-        a.state = l.state[l.at];
-        a.state_out = l.state[l.at ^ 1];
+        a.state = l.state[(size_t) lane];
+        a.state_out = l.state.back();
         a.qkv = wide + (size_t) t * kConv;
         a.conv_w = l.conv;
         a.x = normed + (size_t) t * kWidth;
@@ -463,7 +471,7 @@ void Backbone::Impl::recurrent(Layer& l, int T, float* y, wg::Epilogue e) {
         a.norm_eps = eps;
         a.gate_act = k::GdnGate::Silu;
         k::dec_gdn_rec(a, std::min(T - t, k::kDecMaxT), stream);
-        l.at ^= 1;
+        std::swap(l.state[(size_t) lane], l.state.back());
     }
     product(l.mix_out, kWidth, kInner, act2, y, T, e);
 }
@@ -498,7 +506,7 @@ void Backbone::Impl::feed_forward(const Layer& l, int index, int T, float* y) {
     product(l.latent_up, kWidth, kLatent, act2, y, T, wg::Epilogue::Add);
 }
 
-void Backbone::Impl::chunk(const RowBatch& r, int64_t from, int T, float* out, bool every_row) {
+void Backbone::Impl::chunk(const RowBatch& r, int64_t from, int T, float* out, bool every_row, Head which) {
     std::memcpy(h_ids, r.ids + from * kContextIds, (size_t) T * kContextIds * 4);
     int n_given = 0;
     for (int t = 0; t < T; ++t) {
@@ -533,14 +541,15 @@ void Backbone::Impl::chunk(const RowBatch& r, int64_t from, int T, float* out, b
     }
     if (out) {
         mixed(2 * n_layers);
+        const int64_t wide_head = which == Head::Text ? n_text : n_logits;
         for (int t = every_row ? 0 : T - 1; t < T; t += kHeadRows) {
             const int n = std::min(T - t, kHeadRows);
             wg::norm_pack(x + (size_t) t * kWidth, out_norm, eps, kWidth, n, act, nullptr, stream);
-            product(head, n_logits, kWidth, act, logits, n);
-            softcap(logits, cap, n * n_logits, stream);
-            check(cudaMemcpyAsync(h_logits, logits, (size_t) n * n_logits * 4, cudaMemcpyDeviceToHost, stream), "copy");
+            product(which == Head::Text ? text_head : head, wide_head, kWidth, act, logits, n);
+            softcap(logits, cap, n * wide_head, stream);
+            check(cudaMemcpyAsync(h_logits, logits, (size_t) n * wide_head * 4, cudaMemcpyDeviceToHost, stream), "copy");
             check(cudaStreamSynchronize(stream), "forward");
-            std::memcpy(out + (every_row ? (from + t) * n_logits : 0), h_logits, (size_t) n * n_logits * 4);
+            std::memcpy(out + (every_row ? (from + t) * wide_head : 0), h_logits, (size_t) n * wide_head * 4);
         }
     }
     check(cudaStreamSynchronize(stream), "forward");
@@ -564,21 +573,33 @@ bool Backbone::load(const core::ModelFile& file, const BackboneOptions& o, std::
 
 int64_t Backbone::width() const { return kWidth; }
 int64_t Backbone::logits() const { return p_->n_logits; }
-int64_t Backbone::position() const { return p_->pos; }
-int64_t Backbone::context() const { return p_->context; }
+int64_t Backbone::text_logits() const { return p_->n_text; }
+int64_t Backbone::position(int lane) const { return p_->pos.at((size_t) lane); }
+int64_t Backbone::context() const { return p_->share; }
+int64_t Backbone::cache_rows() const { return p_->context; }
 int64_t Backbone::experts_on_card() const { return p_->experts.on_card(); }
 uint64_t Backbone::host_bytes() const { return p_->experts.host_bytes(); }
 
-void Backbone::reset() {
-    p_->pos = 0;
-    for (Layer& l : p_->layers)
-        if (!l.attention) check(cudaMemsetAsync(l.state[l.at], 0, kStateFloats * 4, p_->stream), "reset");
+void Backbone::reset(int lanes) {
+    Impl& m = *p_;
+    if (lanes < 1 || lanes > m.lanes) throw std::invalid_argument("zonos3: more sequences than the load made room for");
+    m.pos.assign((size_t) lanes, 0);
+    m.share = m.context / lanes;
+    for (Layer& l : m.layers)
+        for (int i = 0; !l.attention && i < lanes; ++i)
+            check(cudaMemsetAsync(l.state[(size_t) i], 0, kStateFloats * 4, m.stream), "reset");
 }
 
-bool Backbone::forward(const RowBatch& rows, float* logits, std::string& err, bool every_row) {
+bool Backbone::forward(const RowBatch& rows, float* logits, std::string& err, bool every_row, Head head) {
     Impl& m = *p_;
-    if (rows.T < 1 || rows.T > m.context - m.pos) {
-        err = "the rows do not fit in the model's " + std::to_string(m.context) + " rows of context";
+    if (rows.lane < 0 || (size_t) rows.lane >= m.pos.size()) {
+        err = "rows of a sequence that was not started";
+        return false;
+    }
+    m.lane = rows.lane;
+    int64_t& pos = m.pos[(size_t) m.lane];
+    if (rows.T < 1 || rows.T > m.share - pos) {
+        err = "the rows do not fit in the model's " + std::to_string(m.share) + " rows of context";
         return false;
     }
     for (int64_t t = 0; rows.over && t < rows.T; ++t)
@@ -588,8 +609,8 @@ bool Backbone::forward(const RowBatch& rows, float* logits, std::string& err, bo
         }
     for (int64_t at = 0; at < rows.T; at += kChunk) {
         const int T = (int) std::min<int64_t>(rows.T - at, kChunk);
-        m.chunk(rows, at, T, every_row || at + T == rows.T ? logits : nullptr, every_row);
-        m.pos += T;
+        m.chunk(rows, at, T, every_row || at + T == rows.T ? logits : nullptr, every_row, head);
+        pos += T;
     }
     return true;
 }

@@ -3,6 +3,7 @@
 
 #include "basalt/core/model_file.hpp"
 #include "models/zonos3/text/speech.hpp"
+#include "models/zonos3/text/write.hpp"
 
 #include <functional>
 #include <memory>
@@ -12,6 +13,7 @@
 namespace basalt::models::zonos3 {
 
 inline constexpr int kSampleRate = 44100;
+inline constexpr int kFrameSamples = kSampleRate / kFrameRate;
 
 struct EngineOptions {
     int64_t context = kMaxRows;
@@ -36,10 +38,26 @@ public:
     /// Takes finished samples, in order; false ends the request.
     using Sound = std::function<bool(const float* pcm, size_t n)>;
     /// Speaks `request` with `voices` (its own `voices` are replaced by their latents).
+    /// `more` gives a live request its text: what came since the last call (when told to wait, once there is some), and
+    /// whether that was the end.
+    using MoreText = std::function<bool(bool wait, std::string& text)>;
     SpeechResult speak(SpeechRequest request, const std::vector<VoiceSound>& voices, const Sound& sound,
-                       const std::function<bool()>& cancelled);
+                       const std::function<bool()>& cancelled, const MoreText& more = {});
 
-    /// Seconds the last request spent in the language model and in making its sound.
+    /// A sound of a conversation: parts[part] of turns[turn].
+    struct TurnSound {
+        size_t turn = 0, part = 0;
+        std::vector<float> pcm;
+    };
+    /// Takes the answer as it is written; false ends the request.
+    using Words = std::function<bool(const TextPiece&)>;
+    /// Waits for the next stretch of a live recording, in whole frames of kFrameSamples but for the last; true with the last.
+    using MoreSound = std::function<bool(std::vector<float>& pcm)>;
+    /// Answers `request` in text about `recording` (Transcribe, of any length) or the conversation's `sounds`.
+    WriteResult write(WriteRequest request, const std::vector<float>& recording, const std::vector<TurnSound>& sounds, const Words& words,
+                      const std::function<bool()>& cancelled, const MoreSound& more = {});
+
+    /// Seconds the last request spent in the language model, and in making its sound or hearing what it was given.
     struct Times {
         double model = 0, sound = 0;
     };

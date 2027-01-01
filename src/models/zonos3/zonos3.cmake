@@ -7,11 +7,12 @@ set_target_properties(zonos3_kernels PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA
 add_library(zonos3_text STATIC
   src/models/zonos3/text/unicode.cpp src/models/zonos3/text/tokenizer.cpp src/models/zonos3/text/tags.cpp
   src/models/zonos3/text/prompt.cpp src/models/zonos3/text/sampler.cpp src/models/zonos3/text/chunks.cpp
-  src/models/zonos3/text/speech.cpp src/models/zonos3/wav.cpp)
+  src/models/zonos3/text/speech.cpp src/models/zonos3/text/live.cpp src/models/zonos3/text/write.cpp
+  src/models/zonos3/wav.cpp)
 target_include_directories(zonos3_text PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(zonos3_text PUBLIC tokenizer json platform)
 add_library(model_zonos3 STATIC
-  src/models/zonos3/adapter.cpp src/models/zonos3/program.cpp src/models/zonos3/engine.cpp
+  src/models/zonos3/adapter.cpp src/models/zonos3/program.cpp src/models/zonos3/request.cpp src/models/zonos3/engine.cpp
   src/models/zonos3/backbone.cpp src/models/zonos3/experts.cpp
   src/models/zonos3/audio/codec.cpp src/models/zonos3/audio/refcomp.cpp src/models/zonos3/audio/store.cpp
   src/models/zonos3/audio/tensors.cpp src/models/zonos3/audio/transformer.cpp src/models/zonos3/audio/wave_encoder.cpp
@@ -24,13 +25,15 @@ if(BUILD_TESTING)
   # text to rows, sampling and chunks against the reference's answers; the loop over a made-up model; WAV files
   add_executable(zonos3_text_test tests/models/zonos3/text/text_test.cpp)
   add_executable(zonos3_speech_test tests/models/zonos3/text/speech_test.cpp)
+  add_executable(zonos3_write_test tests/models/zonos3/text/write_test.cpp)
   add_executable(zonos3_wav_test tests/models/zonos3/wav_test.cpp)
-  foreach(t zonos3_text_test zonos3_speech_test zonos3_wav_test)
+  foreach(t zonos3_text_test zonos3_speech_test zonos3_write_test zonos3_wav_test)
     target_link_libraries(${t} PRIVATE zonos3_text)
     basalt_embed_manifest(${t})
   endforeach()
   basalt_cpu_test(NAME zonos3_text_test COMMAND zonos3_text_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/zonos3/text/goldens.json)
   basalt_cpu_test(NAME zonos3_speech_test COMMAND zonos3_speech_test)
+  basalt_cpu_test(NAME zonos3_write_test COMMAND zonos3_write_test)
   basalt_cpu_test(NAME zonos3_wav_test COMMAND zonos3_wav_test)
   # the language model against rows and logits of the reference implementation (not a ctest: needs the pack)
   add_executable(zonos3_backbone_parity tests/models/zonos3/backbone_parity.cpp)

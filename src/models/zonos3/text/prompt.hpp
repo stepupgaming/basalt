@@ -16,6 +16,8 @@
 
 namespace basalt::models::zonos3 {
 
+inline constexpr int32_t kBos = 2;
+inline constexpr int32_t kEos = 3;
 inline constexpr int32_t kBpeOffset = 4;       ///< a model id is a tokenizer id plus this
 inline constexpr int32_t kSystem = 40964;
 inline constexpr int32_t kUser = 40965;
@@ -23,6 +25,14 @@ inline constexpr int32_t kAssistant = 40966;
 inline constexpr int32_t kEnd = 40967;
 inline constexpr int32_t kAudio = 40968;
 inline constexpr int32_t kTaskTts = 40969;
+inline constexpr int32_t kTaskAsr = 40970;
+inline constexpr int32_t kTaskGenerate = 40971;
+inline constexpr int32_t kTaskCaption = 40972;
+inline constexpr int32_t kTaskChat = 40973;
+inline constexpr int32_t kStream = 40991;      ///< the request's text or sound comes in chunks
+inline constexpr int32_t kMore = 40992;        ///< another chunk
+inline constexpr int32_t kEot = 40993;         ///< the last chunk ends here
+inline constexpr int32_t kAhead = 40994;       ///< the words after it are shown, not spoken
 inline constexpr int32_t kPauses = 41022;
 constexpr int32_t speaker_id(int k) { return 40974 + k; }       ///< k = 1..16
 constexpr int32_t backchannel_id(int k) { return 40995 + k; }   ///< k = 1..16
@@ -38,6 +48,8 @@ inline constexpr int kRowWidth = kCodebooks + 1;
 inline constexpr int kMaxRows = 16384;      ///< prompt and answer together
 
 using Row = std::array<int32_t, kRowWidth>;
+Row text_row(int32_t id);
+Row audio_row(const int32_t* codes);
 
 // --- text. Every function here throws std::invalid_argument on text that is not UTF-8.
 
@@ -60,6 +72,11 @@ std::string map_outside_special_surfaces(const std::string& text,
                                          const std::function<std::string(const std::string&)>& transform);
 /// Whether the text has a [speaker:k] or [backchannel:speaker:k] tag.
 bool has_speaker_tags(const std::string& text);
+/// The text without its acting tags ([laughs], [whispering]); speaker, backchannel and pause tags stay.
+std::string without_tags(const std::string& text);
+bool has_tags(const std::string& text);
+/// The typed form of a speaker, backchannel or pause id, "" for any other.
+std::string special_surface(int32_t id);
 
 // --- rows
 
@@ -106,7 +123,12 @@ std::vector<int32_t> shear(const int32_t* codes, int frames, bool closed);
 
 // --- programs
 
-enum class Mode { Audio, Done };
+/// What the last fed row is sampled for; Wait: more of a streamed request has to come first.
+enum class Mode { Audio, Text, Wait, Done };
+
+/// The ids a text answer may take: text and the end; with speaker, backchannel and pause ids; text and the end of a bare
+/// document; or text, the end and the mark after a streamed chunk.
+enum class TextMask { Plain, Transcript, Raw, Stream };
 
 struct AudioControls {
     std::array<int32_t, kCodebooks> force{};   ///< -1 = sample
@@ -115,20 +137,28 @@ struct AudioControls {
 
 struct ProgramEvents {
     std::vector<int32_t> frames;           ///< undelayed [n][10] codes that became complete
+    std::string text;                      ///< what a text id added, in whole characters
     std::optional<std::string> finished;   ///< "stop" or "length"
 };
 
-/// What one answer samples: the caller feeds `pending`, samples the last fed row under audio_controls() and reports the
-/// codes with on_audio(), which may queue more rows, until mode() is Done.
+/// What one answer samples: the caller feeds take_pending(), samples the last fed row under the controls of mode() and
+/// reports the codes or the id with on_audio() or on_text(), which may queue more rows, until mode() is Done.
 class Program {
 public:
     virtual ~Program() = default;
-    virtual Mode mode() const = 0;
-    virtual AudioControls audio_controls() const = 0;
-    virtual void on_audio(const int32_t* codes, ProgramEvents& events) = 0;
+    /// A streamed program takes its next chunk here, when it has one.
+    virtual Mode mode() = 0;
+    virtual AudioControls audio_controls() const;
+    virtual void on_audio(const int32_t* codes, ProgramEvents& events);
+    virtual TextMask text_mask() const;
+    virtual void on_text(int32_t id, ProgramEvents& events);
+
+    /// The queued rows, with the sound among them; empties the queue.
+    Rows take_pending();
 
     std::deque<Row> pending;
-    int max_rows = 0;   ///< rows the program may need after the prompt
+    std::vector<CtxSegment> pending_ctx;   ///< rows of `pending` that are sound
+    int max_rows = 0;                      ///< rows the program may need after the prompt
 };
 
 /// One run of audio rows: undoes the delay, and ends where a codebook samples EOA or at the frame budget. `prefix` holds
@@ -157,7 +187,7 @@ private:
 class AudioOnce final : public Program {
 public:
     explicit AudioOnce(int max_frames, std::vector<int32_t> prefix = {});
-    Mode mode() const override;
+    Mode mode() override;
     AudioControls audio_controls() const override;
     void on_audio(const int32_t* codes, ProgramEvents& events) override;
 
@@ -168,15 +198,18 @@ private:
 /// The speaker turns of a dialogue with pauses, each its own exchange. Keeps a reference to the tokenizer.
 class TurnsTts final : public Program {
 public:
-    TurnsTts(const TextTokenizer& tokenizer, std::vector<std::pair<int, std::string>> turns, std::optional<int> max_frames);
-    Mode mode() const override;
+    /// `frames`: each turn's frame budget, when it is not chunk_max_frames() of its text.
+    TurnsTts(const TextTokenizer& tokenizer, std::vector<std::pair<int, std::string>> turns, std::optional<int> max_frames,
+             std::vector<int> frames = {});
+    Mode mode() override;
     AudioControls audio_controls() const override;
     void on_audio(const int32_t* codes, ProgramEvents& events) override;
 
 private:
-    AudioSpan next_span(const std::string& text) const;
+    AudioSpan next_span() const;
     const TextTokenizer& tokenizer_;
     std::vector<std::pair<int, std::string>> turns_;
+    std::vector<int> frames_;
     std::optional<int> left_;
     size_t index_ = 0;
     bool done_ = false;
@@ -200,6 +233,15 @@ struct Prompt {
     std::vector<Op> ops;
     std::unique_ptr<Program> program;
     int cut = 0;   ///< leading ops that only depend on the voices
+    float weight = 0.0f;   ///< of a guidance twin: what its distance to the request's logits is multiplied by
+};
+
+inline constexpr float kMaxGuidance = 5.0f;
+
+/// How hard the sound is pushed towards the voices, the instructions and the text's acting tags, each from 1 (off) to
+/// kMaxGuidance. Each one above 1 costs a second reading of the request without that part.
+struct Guidance {
+    float reference = 1.0f, instruction = 1.0f, tag = 1.0f;
 };
 
 /// Speakers are renumbered by first appearance. `max_frames` is the span's frame budget, or the cap on all turns together
@@ -207,5 +249,10 @@ struct Prompt {
 Prompt tts_prompt(const TextTokenizer& tokenizer, const std::string& text, const std::vector<Reference>& voices,
                   const std::vector<std::string>& instructions, bool pauses, const std::vector<HistoryTurn>& history,
                   std::optional<int> max_frames, int x_tts);
+/// The same prompt, then its guidance twins: the request without its voices, its instructions or its acting tags, each
+/// only where the request has them. The twins keep the speakers' numbers, the pause mode and the frame budgets.
+std::vector<Prompt> tts_prompts(const TextTokenizer& tokenizer, const std::string& text, const std::vector<Reference>& voices,
+                                const std::vector<std::string>& instructions, bool pauses, const std::vector<HistoryTurn>& history,
+                                std::optional<int> max_frames, int x_tts, const Guidance& guidance);
 
 }  // namespace basalt::models::zonos3

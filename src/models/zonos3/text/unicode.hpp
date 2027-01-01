@@ -12,6 +12,8 @@ using U32 = std::u32string;
 /// The code points of `text`; throws std::invalid_argument unless it is strict UTF-8.
 U32 to_utf32(std::string_view text);
 std::string to_utf8(std::u32string_view s);
+/// `text` with U+FFFD for every byte that is not part of a character.
+std::string replace_bad_utf8(std::string_view text);
 
 bool is_letter(char32_t c);    ///< \p{L}, str.isalpha
 bool is_number(char32_t c);    ///< \p{N}

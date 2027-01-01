@@ -65,6 +65,8 @@ public:
             break;
         case Flag::instructions: o.instructions.push_back(text); break;
         case Flag::out: o.out = text; break;
+        case Flag::hear: o.hear = text; break;
+        case Flag::translate: o.translate = text; break;
         default: return false;
         }
         return true;
@@ -72,8 +74,17 @@ public:
     std::optional<int> finish_flags(program::CommonOptions& common) const override {
         const Options& o = static_cast<const Options&>(common);
         if (o.serve || o.gpu_plan) return std::nullopt;
+        if (!o.hear.empty()) {
+            if (o.text_file.empty() && o.out.empty() && o.voices.empty() && (o.translate.empty() || o.text.empty())) return std::nullopt;
+            basalt::log::error("basalt", "--hear writes its answer out: it takes --instructions, and --translate or a question in --text");
+            return 2;
+        }
+        if (!o.translate.empty()) {
+            basalt::log::error("basalt", "--translate needs the recording: --hear FILE.wav");
+            return 2;
+        }
         if (o.text.empty() == o.text_file.empty()) {
-            basalt::log::error("basalt", "give the words to speak with --text or --text-file (or --serve)");
+            basalt::log::error("basalt", "give the words to speak with --text or --text-file, or a recording with --hear (or --serve)");
             return 2;
         }
         if (o.out.empty()) {

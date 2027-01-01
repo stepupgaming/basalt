@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "live.hpp"
 #include "prompt.hpp"
 #include "sampler.hpp"
 #include "tokenizer.hpp"
@@ -19,7 +20,14 @@ inline constexpr int kMaxFrames = 9000;
 inline constexpr int kMaxReferenceSeconds = 240;        ///< a voice's sound is cut to this before it is encoded
 inline constexpr int kDefaultChunkSize = 1000;          ///< code points
 
+inline constexpr int kGenerateFrames = 30 * kFrameRate; ///< of a described sound, when the request names no length
+
+/// Speak: the text in words. Live: text that comes while it is spoken (Backend::more_text). Generate: the sound the text
+/// describes, or any sound when it is empty.
+enum class SpeechTask { Speak, Live, Generate };
+
 struct SpeechRequest {
+    SpeechTask task = SpeechTask::Speak;
     std::string text;
     std::vector<Reference> voices;            ///< [speaker:k] speaks as voices[k - 1]; latents [frames][kLatentDim]
     std::vector<std::string> instructions;
@@ -31,6 +39,8 @@ struct SpeechRequest {
     int chunk_size = kDefaultChunkSize;
     /// A language_code() name, "" or "auto". A language only collapses tabs and line breaks; numbers stay as typed.
     std::string language;
+    Guidance guidance;                        ///< Speak, Live
+    LiveOptions live;                         ///< Live
 };
 
 /// What the driver needs of the model. A call that fails sets `err` and returns false, which ends the request. Logits are
@@ -38,10 +48,18 @@ struct SpeechRequest {
 class Backend {
 public:
     virtual ~Backend() = default;
-    /// Starts a new sequence with these rows. No more than `max_rows` rows are fed to it, these included.
-    virtual bool begin(const Rows& prompt, int max_rows, float* logits, std::string& err) = 0;
-    /// Feeds n more rows [n][kRowWidth] (one, or a few where a dialogue changes speaker).
-    virtual bool step(const int32_t* rows, int n, float* logits, std::string& err) = 0;
+    /// Starts sequence `lane` of `lanes` with these rows; lane 0 comes first and ends the sequences before. A request with
+    /// guidance reads its twins on the other lanes. No more than `max_rows` rows are fed to it, these included.
+    virtual bool begin(int lane, int lanes, const Rows& prompt, int max_rows, float* logits, std::string& err) = 0;
+    /// Feeds a lane more rows (one, or a few where a dialogue changes speaker or a text goes on).
+    virtual bool step(int lane, const Rows& rows, float* logits, std::string& err) = 0;
+    /// Live: the text that came since the last call, `end` once none follows. With `wait` it returns only when something
+    /// came, the text ended or the request was cancelled.
+    virtual bool more_text(bool wait, std::string& text, bool& end, std::string& err) {
+        (void) wait, (void) text, (void) err;
+        end = true;
+        return true;
+    }
     /// Finished frames [n][kCodebooks] of the current chunk, in order, undelayed, every code under kCodebookSize.
     virtual bool on_frames(const int32_t* codes, int n, std::string& err) = 0;
     /// The chunk has all its frames (maybe none). The codec's stream ends here: the next chunk's sound starts afresh.

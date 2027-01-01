@@ -24,6 +24,8 @@ namespace {
 constexpr const char* kArea = "basalt zonos3";
 constexpr uint64_t kAudioWork = 1ull << 30;   // what encoding a long voice takes for the length of the call
 constexpr size_t kVoicesKept = 16;
+constexpr size_t kShortestSound = kSampleRate / 10;   // less of it has no words in it
+constexpr int kLanes = 4;                             // a request and its three guidance twins
 
 double seconds_since(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
@@ -57,14 +59,15 @@ struct SpeechEngine::Impl {
     }
 
     bool encode(const std::vector<float>& pcm, ContextAudio& out, std::string& err) {
-        const int64_t n = std::min<int64_t>((int64_t) pcm.size(), (int64_t) kMaxReferenceSeconds * kSampleRate);
-        return encoder->encode(pcm.data(), n, out.latents, out.frames, err);
+        return encoder->encode(pcm.data(), (int64_t) pcm.size(), out.latents, out.frames, err);
     }
     bool voice(const VoiceSound& sound, Reference& out, std::string& err) {
         auto it = std::find_if(known.begin(), known.end(), [&](const Known& k) { return k.pcm == sound.pcm; });
         if (it == known.end()) {
             ContextAudio audio;
-            if (!encode(sound.pcm, audio, err)) return false;
+            const size_t most = (size_t) kMaxReferenceSeconds * kSampleRate;
+            if (!encode(sound.pcm.size() > most ? std::vector<float>(sound.pcm.begin(), sound.pcm.begin() + (ptrdiff_t) most) : sound.pcm, audio, err))
+                return false;
             if (known.size() == kVoicesKept) known.pop_back();
             known.push_front({sound.pcm, std::move(audio)});
             it = known.begin();
@@ -77,43 +80,87 @@ struct SpeechEngine::Impl {
 
 namespace {
 
-/// One request on the engine's parts.
+using Encode = std::function<bool(const std::vector<float>&, ContextAudio&, std::string&)>;
+
+/// Rows on the language model, the sounds among them compressed on the way.
+class Feeder {
+public:
+    Feeder(Backbone& backbone, Refcomp& refcomp, Head head) : backbone_(backbone), refcomp_(refcomp), head_(head) {}
+
+    bool begin(int lane, int lanes, const Rows& prompt, int max_rows, float* logits, std::string& err) {
+        if (lane == 0) backbone_.reset(lanes);
+        if (max_rows > backbone_.context()) {
+            err = "the text and its sounds need " + std::to_string(max_rows) + " rows, the context holds " + std::to_string(backbone_.context());
+            return false;
+        }
+        return feed(lane, prompt, logits, err);
+    }
+    bool feed(int lane, const Rows& rows, float* logits, std::string& err) {
+        over_.assign((size_t) rows.n, -1);
+        given_.clear();
+        const size_t width = (size_t) refcomp_.row_length();
+        for (const CtxSegment& c : rows.ctx) {
+            if (!refcomp_.rows(c.latents.data(), c.frames, c.x, one_, err)) return false;
+            if (one_.size() != (size_t) c.rows * width) {
+                err = "a sound's rows do not fill its place in the prompt";
+                return false;
+            }
+            std::iota(over_.begin() + c.row, over_.begin() + c.row + c.rows, (int32_t) (given_.size() / width));
+            given_.insert(given_.end(), one_.begin(), one_.end());
+        }
+        ids_.resize((size_t) rows.n * 3);   // the model hears the first two codebooks of a row, and its text
+        for (int t = 0; t < rows.n; ++t) {
+            const int32_t* r = rows.tokens.data() + (size_t) t * kRowWidth;
+            ids_[(size_t) t * 3] = r[0];
+            ids_[(size_t) t * 3 + 1] = r[1];
+            ids_[(size_t) t * 3 + 2] = r[kCodebooks];
+        }
+        RowBatch b;
+        b.ids = ids_.data();
+        b.T = rows.n;
+        b.lane = lane;
+        b.over = given_.empty() ? nullptr : over_.data();
+        b.overrides = given_.data();
+        b.n_overrides = (int64_t) (given_.size() / width);
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = backbone_.forward(b, logits, err, false, head_);
+        seconds += seconds_since(t0);
+        return ok;
+    }
+    double seconds = 0;
+
+private:
+    Backbone& backbone_;
+    Refcomp& refcomp_;
+    Head head_;
+    std::vector<int32_t> ids_, over_;
+    std::vector<float> given_, one_;
+};
+
+/// One spoken request on the engine's parts.
 class Run final : public Backend {
 public:
-    Run(Backbone& backbone, Refcomp& refcomp, Codec& codec, std::function<bool(const std::vector<float>&, ContextAudio&, std::string&)> encode,
-        const SpeechEngine::Sound& sound, const std::function<bool()>& cancelled)
-        : backbone_(backbone), refcomp_(refcomp), codec_(codec), encode_(std::move(encode)), sound_(sound), cancelled_(cancelled) {
+    Run(Feeder rows, Codec& codec, Encode encode, const SpeechEngine::Sound& sound, const std::function<bool()>& cancelled,
+        const SpeechEngine::MoreText& more)
+        : rows_(std::move(rows)), codec_(codec), encode_(std::move(encode)), sound_(sound), cancelled_(cancelled), more_(more) {
         codec_.reset();
     }
 
-    bool begin(const Rows& prompt, int max_rows, float* logits, std::string& err) override {
-        if (max_rows > backbone_.context()) {
-            err = "the text and its voices need " + std::to_string(max_rows) + " rows, the context holds " + std::to_string(backbone_.context());
-            return false;
-        }
-        std::vector<int32_t> over((size_t) prompt.n, -1);
-        std::vector<float> rows, one;
-        const int width = refcomp_.row_length();
-        for (const CtxSegment& c : prompt.ctx) {
-            if (!refcomp_.rows(c.latents.data(), c.frames, c.x, one, err)) return false;
-            if (one.size() != (size_t) c.rows * width) {
-                err = "a voice's rows do not fill its place in the prompt";
-                return false;
-            }
-            const int first = (int) (rows.size() / width);
-            std::iota(over.begin() + c.row, over.begin() + c.row + c.rows, first);
-            rows.insert(rows.end(), one.begin(), one.end());
-        }
-        backbone_.reset();
-        return feed(prompt.tokens.data(), prompt.n, over.data(), rows.data(), (int64_t) (rows.size() / width), logits, err);
+    bool begin(int lane, int lanes, const Rows& prompt, int max_rows, float* logits, std::string& err) override {
+        return rows_.begin(lane, lanes, prompt, max_rows, logits, err);
     }
-    bool step(const int32_t* rows, int n, float* logits, std::string& err) override { return feed(rows, n, nullptr, nullptr, 0, logits, err); }
+    bool step(int lane, const Rows& rows, float* logits, std::string& err) override { return rows_.feed(lane, rows, logits, err); }
+    bool more_text(bool wait, std::string& text, bool& end, std::string&) override {
+        end = true;
+        if (more_) end = more_(wait, text);
+        return true;
+    }
 
     bool on_frames(const int32_t* codes, int n, std::string& err) override {
         const auto t0 = std::chrono::steady_clock::now();
         pcm_.clear();
         const bool ok = codec_.push(codes, n, pcm_, err);
-        times.sound += seconds_since(t0);
+        sound_seconds_ += seconds_since(t0);
         return ok && give(err);
     }
     bool on_chunk_end(int, int, std::string& err) override {
@@ -128,42 +175,55 @@ public:
         return encode_(pcm_, latents, err);
     }
     bool cancelled() override { return stopped_ || cancelled_(); }
-    SpeechEngine::Times times;
+    SpeechEngine::Times times() const { return {rows_.seconds, sound_seconds_}; }
 
 private:
-    bool feed(const int32_t* rows, int n, const int32_t* over, const float* given, int64_t n_given, float* logits, std::string& err) {
-        ids_.resize((size_t) n * 3);   // the model hears the first two codebooks of a row, and its text
-        for (int t = 0; t < n; ++t) {
-            const int32_t* r = rows + (size_t) t * kRowWidth;
-            ids_[(size_t) t * 3] = r[0];
-            ids_[(size_t) t * 3 + 1] = r[1];
-            ids_[(size_t) t * 3 + 2] = r[kCodebooks];
-        }
-        RowBatch b;
-        b.ids = ids_.data();
-        b.T = n;
-        b.over = n_given ? over : nullptr;
-        b.overrides = given;
-        b.n_overrides = n_given;
-        const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = backbone_.forward(b, logits, err);
-        times.model += seconds_since(t0);
-        return ok;
-    }
     bool give(std::string&) {
         for (float& v : pcm_) v *= codec_.output_gain();
         if (!pcm_.empty() && !sound_(pcm_.data(), pcm_.size())) stopped_ = true;
         return true;
     }
 
-    Backbone& backbone_;
-    Refcomp& refcomp_;
+    Feeder rows_;
     Codec& codec_;
-    std::function<bool(const std::vector<float>&, ContextAudio&, std::string&)> encode_;
+    Encode encode_;
     const SpeechEngine::Sound& sound_;
     const std::function<bool()>& cancelled_;
-    std::vector<int32_t> ids_;
+    const SpeechEngine::MoreText& more_;
     std::vector<float> pcm_;
+    double sound_seconds_ = 0;
+    bool stopped_ = false;
+};
+
+/// One request answered in text.
+class TextRun final : public TextBackend {
+public:
+    TextRun(Feeder rows, Encode encode, const SpeechEngine::Words& words, const std::function<bool()>& cancelled,
+            const SpeechEngine::MoreSound& more)
+        : rows_(std::move(rows)), encode_(std::move(encode)), words_(words), cancelled_(cancelled), more_(more) {}
+
+    bool begin(const Rows& prompt, int max_rows, float* logits, std::string& err) override {
+        return rows_.begin(0, 1, prompt, max_rows, logits, err);
+    }
+    bool step(const Rows& rows, float* logits, std::string& err) override { return rows_.feed(0, rows, logits, err); }
+    bool on_text(const TextPiece& piece, std::string&) override {
+        if (!words_(piece)) stopped_ = true;
+        return true;
+    }
+    bool next_sound(ContextAudio& sound, bool& last, std::string& err) override {
+        std::vector<float> pcm;
+        last = !more_ || more_(pcm);
+        return pcm.size() < kShortestSound || encode_(pcm, sound, err);
+    }
+    bool cancelled() override { return stopped_ || cancelled_(); }
+    double seconds() const { return rows_.seconds; }
+
+private:
+    Feeder rows_;
+    Encode encode_;
+    const SpeechEngine::Words& words_;
+    const std::function<bool()>& cancelled_;
+    const SpeechEngine::MoreSound& more_;
     bool stopped_ = false;
 };
 
@@ -212,6 +272,7 @@ bool SpeechEngine::load(core::ModelFile& file, const EngineOptions& o, std::stri
 
         BackboneOptions b;
         b.context = std::min<int64_t>(o.context, kMaxRows);
+        b.lanes = kLanes;
         b.keep_free = kAudioWork + o.keep_free;
         b.count_experts = !o.expert_profile_save.empty();
         m.moe_layers = (int) g.get("zonos3.block_count")->u - 1;
@@ -224,7 +285,7 @@ bool SpeechEngine::load(core::ModelFile& file, const EngineOptions& o, std::stri
                 throw std::runtime_error(err);
         }
         if (!m.backbone.load(file, b, err)) throw std::runtime_error(err);
-        if (m.backbone.logits() != (int64_t) kCodebooks * kAudioVocab || m.refcomp->row_length() != m.backbone.width())
+        if (m.backbone.logits() != (int64_t) kCodebooks * kAudioVocab || m.backbone.text_logits() != kTextVocab || m.refcomp->row_length() != m.backbone.width())
             throw std::runtime_error("the pack's parts do not fit together");
         log::info(kArea, "loaded in %.1f s: %lld of %d experts on the card, %.1f GiB of them in RAM, sound parts %.0f MiB", seconds_since(t0),
                   (long long) m.backbone.experts_on_card(), m.moe_layers * n_expert, (double) m.backbone.host_bytes() / 1073741824.0,
@@ -238,7 +299,7 @@ bool SpeechEngine::load(core::ModelFile& file, const EngineOptions& o, std::stri
 }
 
 SpeechResult SpeechEngine::speak(SpeechRequest request, const std::vector<VoiceSound>& voices, const Sound& sound,
-                                 const std::function<bool()>& cancelled) {
+                                 const std::function<bool()>& cancelled, const MoreText& more) {
     Impl& m = *p_;
     const auto failed = [](SpeechStatus s, std::string why) {
         SpeechResult r;
@@ -255,15 +316,57 @@ SpeechResult SpeechEngine::speak(SpeechRequest request, const std::vector<VoiceS
             if (!m.voice(v, r, err)) return failed(SpeechStatus::Failed, err);
             request.voices.push_back(std::move(r));
         }
-        Run run(m.backbone, *m.refcomp, *m.codec,
-                [&m](const std::vector<float>& pcm, ContextAudio& out, std::string& err) { return m.encode(pcm, out, err); }, sound, cancelled);
+        Run run(Feeder(m.backbone, *m.refcomp, Head::Audio), *m.codec,
+                [&m](const std::vector<float>& pcm, ContextAudio& out, std::string& err) { return m.encode(pcm, out, err); }, sound, cancelled, more);
         const SpeechResult r = zonos3::speak(m.tokenizer, request, run);
-        m.times = run.times;
+        m.times = run.times();
         return r;
     } catch (const std::invalid_argument& e) {
         return failed(SpeechStatus::BadRequest, e.what());
     } catch (const std::exception& e) {
         return failed(SpeechStatus::Failed, e.what());
+    }
+}
+
+WriteResult SpeechEngine::write(WriteRequest request, const std::vector<float>& recording, const std::vector<TurnSound>& sounds,
+                                const Words& words, const std::function<bool()>& cancelled, const MoreSound& more) {
+    Impl& m = *p_;
+    const auto failed = [](WriteStatus s, std::string why) {
+        WriteResult r;
+        r.status = s;
+        r.error = std::move(why);
+        return r;
+    };
+    try {
+        std::string err;
+        const auto t0 = std::chrono::steady_clock::now();
+        if (request.task == WriteTask::Transcribe) {
+            if (recording.size() < kShortestSound) return failed(WriteStatus::BadRequest, "the recording is shorter than a tenth of a second");
+            request.windows.clear();
+            for (const auto& [from, to] : split_windows(recording.data(), recording.size(), kSampleRate)) {
+                ContextAudio part;
+                if (!m.encode({recording.begin() + (ptrdiff_t) from, recording.begin() + (ptrdiff_t) to}, part, err))
+                    return failed(WriteStatus::Failed, err);
+                request.windows.push_back(std::move(part));
+                if (cancelled()) return failed(WriteStatus::Cancelled, "");
+            }
+        }
+        for (const TurnSound& s : sounds) {
+            if (s.pcm.size() < kShortestSound) return failed(WriteStatus::BadRequest, "a sound is shorter than a tenth of a second");
+            if (s.pcm.size() > (size_t) kWindowSeconds * kSampleRate)
+                return failed(WriteStatus::BadRequest, "a sound in a conversation is at most " + std::to_string(kWindowSeconds) + " seconds long");
+            if (!m.encode(s.pcm, request.turns.at(s.turn).parts.at(s.part).sound, err)) return failed(WriteStatus::Failed, err);
+        }
+        m.times.sound = seconds_since(t0);
+        TextRun run(Feeder(m.backbone, *m.refcomp, Head::Text),
+                    [&m](const std::vector<float>& pcm, ContextAudio& out, std::string& e) { return m.encode(pcm, out, e); }, words, cancelled, more);
+        const WriteResult r = zonos3::write(m.tokenizer, request, run);
+        m.times.model = run.seconds();
+        return r;
+    } catch (const std::invalid_argument& e) {
+        return failed(WriteStatus::BadRequest, e.what());
+    } catch (const std::exception& e) {
+        return failed(WriteStatus::Failed, e.what());
     }
 }
 
