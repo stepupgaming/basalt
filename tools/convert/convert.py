@@ -729,6 +729,16 @@ def main():
             ap.error("--experts-mxfp8 goes with a gemma4 or Qwen4 MoE checkpoint")
         if a.mlp_nvfp4 and checkpoint_model_type(Path(a.checkpoint)) not in ("gemma4", "gemma4_unified"):
             ap.error("--mlp-nvfp4 goes with a gemma4 --checkpoint")
+        if (Path(a.checkpoint) / "params.json").is_file() and (Path(a.checkpoint) / "wave_encoder.safetensors").is_file():
+            if a.drafter or a.dflash2 or a.head:
+                ap.error("a ZONOS3 --checkpoint takes only --out, --decoder, --name, --workers and --force")
+            if not a.decoder or not Path(a.decoder).is_file():
+                ap.error("a ZONOS3 --checkpoint needs --decoder FILE")
+            import checkpoint_zonos3 as Z
+            Z.build(a, Job, fingerprint, die)
+            return
+        if a.decoder:
+            ap.error("--decoder goes with a ZONOS3 --checkpoint")
         if checkpoint_model_type(Path(a.checkpoint)) in ("gemma4", "gemma4_unified"):
             if a.head:
                 ap.error("--head goes with a qwen35 checkpoint")
