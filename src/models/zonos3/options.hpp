@@ -24,11 +24,14 @@ struct Options final : program::CommonOptions {
     };
     std::string text, text_file, out;
     std::string hear, translate;   ///< a recording to write down, and the language to write it in
+    std::string extend;            ///< a recording to go on from
+    std::string language;          ///< of the text, whose numbers and dates are then spelled out
     std::vector<Voice> voices;
     std::vector<std::string> instructions;
 };
 
-/// Speaks --text to --out, writes down --hear (or answers --text about it), or serves requests on stdin and stdout (program.cpp says how); the exit code.
+/// Speaks --text (or goes on from --extend) to --out, writes down --hear (or answers --text about it), or serves requests on
+/// stdin and stdout (program.cpp says how); the exit code.
 int run_speech(const Options& o);
 
 }  // namespace basalt::models::zonos3

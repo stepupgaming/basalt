@@ -36,6 +36,15 @@ std::vector<float> sinc_kernel(int from, int to, double lobes, double rolloff, i
     return out;
 }
 
+std::vector<float> resample(const float* pcm, int64_t n, const std::vector<float>& kernel, int from, int to, int width, int64_t blocks) {
+    const int span = 2 * width + from;
+    std::vector<float> in((size_t) (std::max(blocks * from, n) + span)), out((size_t) (blocks * to));
+    std::copy(pcm, pcm + n, in.begin() + width);
+    for (int64_t b = 0; b < blocks; ++b)
+        for (int j = 0; j < to; ++j) out[(size_t) (b * to + j)] = dot(kernel.data() + (size_t) j * span, in.data() + b * from, span);
+    return out;
+}
+
 void Signal::drop(int64_t i) {
     const int64_t n = std::min(i, size()) - at_;
     if (n <= 0) return;

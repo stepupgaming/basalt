@@ -14,6 +14,23 @@ void norm(const Shape& shape, const float* x, const float* w, const float* b, fl
 
 }  // namespace
 
+Layer read_layer(Store& store, const Tensors& t, const std::string& p, const std::string& up, const std::string& down,
+                 const Shape& shape, Hold hold) {
+    const int w = shape.width;
+    Layer l;
+    l.norm1 = store.vector(t.at(p + "norm1.weight"), w);
+    l.bias1 = store.vector(t.at(p + "norm1.bias"), w);
+    l.norm2 = store.vector(t.at(p + "norm2.weight"), w);
+    l.bias2 = store.vector(t.at(p + "norm2.bias"), w);
+    l.attention_scale = store.vector(t.at(p + "attention_scale"), w);
+    l.hidden_scale = store.vector(t.at(p + "ffn_scale"), w);
+    l.qkv = store.matrix(t.at(p + "qkv.weight"), 3 * w, w, hold);
+    l.out = store.matrix(t.at(p + "attention_out.weight"), w, w, hold);
+    l.up = store.matrix(t.at(p + up + ".weight"), shape.hidden, w, hold);
+    l.down = store.matrix(t.at(p + down + ".weight"), w, shape.hidden, hold);
+    return l;
+}
+
 Rings take_rings(Store& store, int width, int q_cap, int cap) {
     Rings r;
     r.q = store.take<uint16_t>((size_t) q_cap * width);

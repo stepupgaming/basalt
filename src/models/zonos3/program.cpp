@@ -2,10 +2,11 @@
 //
 // --serve reads requests from stdin, one at a time. Each is a line, then <bytes> bytes: the request's sounds one after
 // another, 44.1 kHz mono f32. Fields but a request's text or sounds may be left out; request.cpp reads them.
-//   SPEAK <bytes> <json>\n   answered in sound: {"task": "speak"|"live"|"generate", "text", "voices": [{"samples",
-//                            "transcript"}], "instructions": [..], "history": [{"text", "speaker"}], "pauses", "language",
-//                            "max_frames", "chunk_size", "reference_cfg", "instruction_cfg", "tag_cfg", "lookahead",
-//                            "speaker", "seed", "temperature", "top_k", "top_p", "repetition_penalty"}
+//   SPEAK <bytes> <json>\n   answered in sound: {"task": "speak"|"live"|"generate"|"continue", "text", "samples" (of the
+//                            recording to continue), "voices": [{"samples", "transcript"}], "instructions": [..],
+//                            "history": [{"text", "speaker", "samples"}], "pauses", "language", "max_frames", "chunk_size",
+//                            "reference_cfg", "instruction_cfg", "tag_cfg", "lookahead", "speaker", "seed", "temperature",
+//                            "top_k", "top_p", "repetition_penalty"}
 //   WRITE <bytes> <json>\n   answered in text: {"task": "transcribe"|"transcribe_stream"|"chat"|"caption"|"complete",
 //                            "samples", "instructions": [..], "translate", "context", "speaker_labels", "pauses", "system",
 //                            "turns": [{"user", "parts": [{"text"} or {"samples"}]}], "text", "max_tokens", "top_logprobs",
@@ -31,6 +32,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
 
 namespace basalt::models::zonos3 {
 namespace {
@@ -62,7 +64,7 @@ SpeechResult timed(SpeechEngine& engine, const Ask& ask, const SpeechEngine::Sou
                    const SpeechEngine::MoreText& more = {}) {
     const auto t0 = Clock::now();
     double first = 0;
-    const SpeechResult r = engine.speak(ask.speech, ask.voices, [&](const float* pcm, size_t n) {
+    const SpeechResult r = engine.speak(ask.speech, ask.voices, ask.recording, ask.sounds, [&](const float* pcm, size_t n) {
         if (first == 0) first = since(t0);
         return sound(pcm, n);
     }, cancelled, more);
@@ -129,6 +131,16 @@ int speak_once(SpeechEngine& engine, const Options& o) {
             return 2;
         }
         ask.speech.text.assign(text.begin(), text.end());
+    }
+    if (!o.extend.empty()) {
+        if (!read_sound("--extend", o.extend, ask.recording)) return 2;
+        ask.speech.task = SpeechTask::Continue;
+    }
+    try {
+        ask.speech.spell = speller(o.language);
+    } catch (const std::invalid_argument& e) {
+        log::error("basalt", "--language: %s", e.what());
+        return 2;
     }
     for (const Options::Voice& v : o.voices) {
         VoiceSound sound;

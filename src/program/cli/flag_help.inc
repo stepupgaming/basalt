@@ -313,6 +313,8 @@
 "  --instructions TEXT  how to speak, in words; may be repeated\n"
 "  --hear FILE          write down what is said in this 44.1 kHz WAV; with --text, answer that about it\n"
 "  --translate LANGUAGE with --hear: in this language, such as English\n"
+"  --extend FILE        go on from the end of this 44.1 kHz WAV in its own sound, to --out\n"
+"  --language LANGUAGE  the language of --text (de, pt-BR, German): its numbers and dates are then spelled out\n"
 "  --image FILE         a picture for the one-shot prompt: its embedding block goes before the prompt\n"
 "                       token at --image-at N (every --image needs one; they rise and stay inside the prompt)\n"
 "  --image-at N         the prompt index of the --image before it\n"

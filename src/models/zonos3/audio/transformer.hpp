@@ -25,6 +25,10 @@ struct Layer {
     const float *attention_scale = nullptr, *hidden_scale = nullptr, *q_scale = nullptr;
 };
 
+/// The layer of the two encoders whose tensors start with `prefix`; `up` and `down` name its feed-forward matrices.
+Layer read_layer(Store& store, const Tensors& t, const std::string& prefix, const std::string& up, const std::string& down,
+                 const Shape& shape, Hold hold);
+
 /// Two buffers of `rows` x the widest row of any stack that uses them.
 struct Work {
     float *a = nullptr, *b = nullptr;

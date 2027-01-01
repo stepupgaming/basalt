@@ -42,15 +42,6 @@ struct Branch {
     int length = 0;
 };
 
-std::vector<float> values(const Tensor& t, size_t count) {
-    size_t n = 1;
-    for (int64_t d : t.shape) n *= (size_t) d;
-    if (t.type != Stored::F32 || n != count) throw std::runtime_error(t.name + ": expected " + std::to_string(count) + " F32 values");
-    std::vector<float> out(count);
-    std::memcpy(out.data(), t.data, count * sizeof(float));
-    return out;
-}
-
 // The inverse real transform of [real | imaginary] of n / 2 + 1 bins, times the window: [n][n + 2].
 std::vector<float> inverse_matrix(const std::vector<float>& window) {
     const int n = (int) window.size(), bins = n / 2 + 1;

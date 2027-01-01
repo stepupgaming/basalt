@@ -7,6 +7,8 @@ wave_encoder.safetensors, tokenizer/) and the codec decoder's GGUF (`zac.gguf`).
                             projections Q8_0, embeddings, routers and the compressor BF16, small tensors F32
   audio/encoder             the wave encoder's safetensors file as it is
   audio/decoder             the codec decoder's GGUF file as it is
+  audio/teacher, audio/codec_encoder
+                            with --codec-encoder: the two safetensors files of the codec's encoder as they are
   tokenizer/superbpe.json   the tokenizer file as it is
 
 The router's rows are stored with its norm gain folded in. Value heads of the gated delta layers are stored in the
@@ -29,6 +31,7 @@ from model_file import TENSOR_ALIGN
 
 ARCH = "zonos3"
 EXPERTS_PER_JOB = 16
+CODEC_ENCODER = ("teacher", "codec_encoder")     # in the order they are added: the engine looks for the last one
 METHODS = {
     "id": "as stored",
     "abs": "absolute value",
@@ -260,11 +263,51 @@ def model_kv(m: dict, name: str) -> dict:
     }
 
 
+def codec_encoder_files(folder) -> list[tuple[str, pathlib.Path]]:
+    """(section, file) of the codec's encoder in `folder`; none without a folder."""
+    files = [(f"audio/{name}", pathlib.Path(folder) / f"{name}.safetensors") for name in CODEC_ENCODER] if folder else []
+    for _, path in files:
+        S.read_safetensors_header(path)
+    return files
+
+
+def pack_meta(meta: dict) -> bytes:
+    return json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def add_codec_encoder(a, source_record, die) -> None:
+    """--codec-encoder with --into: the encoder joins a zonos3 pack, whose other sections stay where and as they are."""
+    from model_file import ModelFile, append_section
+    try:
+        files = codec_encoder_files(a.codec_encoder)
+        m = ModelFile(a.into)
+        meta = json.loads(m.read("meta"))
+        if meta.get("arch") != ARCH:
+            die(f"{a.into} is no {ARCH} pack")
+        if f"audio/{CODEC_ENCODER[-1]}" in m.names():
+            die(f"{a.into} has a codec encoder already")
+        undone = []
+        for section, path in files:
+            if section in m.names():           # of a run that was broken off
+                continue
+            meta.setdefault("sources", []).append(source_record(path))
+            undo = pathlib.Path(a.undo_dir) / path.stem
+            append_section(a.into, section, str(path), pack_meta(meta), str(undo))
+            undone.insert(0, str(undo))
+            m = ModelFile(a.into)
+            if not m.verify(section) or not m.verify("meta"):
+                die(f"{a.into}: {section} does not read back as written; --roll-back with --undo-dir {undo} takes it out")
+    except (S.ConvertError, ValueError, OSError) as e:
+        die(str(e))
+    print(f"done: {a.into}, {len(m.names())} sections. --roll-back takes one --undo-dir at a time, in this order: {', '.join(undone)}")
+
+
 def build(a, Job, fingerprint, die) -> None:
     d, out, decoder = pathlib.Path(a.checkpoint), pathlib.Path(a.out), pathlib.Path(a.decoder)
     if out.exists() and not a.force:
         die(f"{out} exists (use --force to overwrite)")
     try:
+        extra = codec_encoder_files(a.codec_encoder)
         params = json.loads((d / "params.json").read_text(encoding="utf-8"))
         m = params["model"]
         check_params(m)
@@ -299,13 +342,15 @@ def build(a, Job, fingerprint, die) -> None:
             job._report("gguf", w.entries[-1][2], time.time() - t0)
             job.file("audio/encoder", encoder)
             job.file("audio/decoder", decoder)
+            for section, path in extra:
+                job.file(section, path)
             used = sorted({t.pop("how") for t in info.values()})
             meta = {
                 "format": "basalt", "version": 2, "name": name, "arch": ARCH,
                 "converter": {"tool": "tools/convert/convert.py"},
                 "sources": [{"path": p.name, "size": p.stat().st_size,
                              "fingerprint_sha256_first_last_64mib_and_size": fingerprint(p)}
-                            for p in (src.path, encoder, decoder)],
+                            for p in (src.path, encoder, decoder, *(path for _, path in extra))],
                 "gguf_kv": model_kv(m, name),
                 "tensors": info,
                 "checkpoint": {"source": params.get("source"),
@@ -313,7 +358,7 @@ def build(a, Job, fingerprint, die) -> None:
                                "projections": "Q8_0 from BF16 (ggml reference rounding)",
                                "transforms": {k: METHODS[k] for k in used}},
             }
-            job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            job.bytes("meta", pack_meta(meta))
         w.close()
         ok = True
     except S.ConvertError as e:

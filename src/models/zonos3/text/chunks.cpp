@@ -124,38 +124,4 @@ std::vector<std::string> split_text(const std::string& text, int budget) {
     return out;
 }
 
-std::string collapse_line_breaks(const std::string& text) {
-    const U32 s = to_utf32(text);
-    U32 out;
-    size_t content = 0;   // the end of what is written but for trailing spaces
-    bool pending = false;
-    for (const char32_t c : s) {
-        if (is_space(c)) {
-            if (c != U' ' && !pending) {
-                out.resize(content);
-                pending = true;
-            }
-            if (!pending) out.push_back(U' ');
-            continue;
-        }
-        if (pending) out.push_back(U' ');
-        pending = false;
-        out.push_back(c);
-        content = out.size();
-    }
-    if (pending) out.push_back(U' ');
-    return to_utf8(out);
-}
-
-std::string language_code(const std::string& language) {
-    static constexpr std::string_view kCodes[] = {"en_us", "en_gb", "fr_fr", "de", "es", "it", "pt_br", "ja", "cmn", "ko"};
-    static constexpr std::string_view kAliases[][2] = {{"en", "en_us"}, {"fr", "fr_fr"}, {"pt", "pt_br"}, {"zh", "cmn"}};
-    for (const auto& [alias, code] : kAliases) {
-        if (language == alias) return std::string(code);
-    }
-    if (std::find(std::begin(kCodes), std::end(kCodes), language) == std::end(kCodes))
-        throw_invalid("the language must be one of en_us, en_gb, fr_fr, de, es, it, pt_br, ja, cmn, ko (or en, fr, pt, zh)");
-    return language;
-}
-
 }  // namespace basalt::models::zonos3

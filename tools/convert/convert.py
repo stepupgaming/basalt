@@ -626,8 +626,8 @@ def main():
         add_dense_i8(a)
         return
     if a.into or a.roll_back or a.undo_dir:
-        if not a.into or not a.undo_dir or bool(a.dspark) + bool(a.dfly) + bool(a.drafter) + bool(a.dmtp) + a.roll_back != 1 or a.out or a.gguf or a.sections_from or a.checkpoint or a.requant_dense_q6k or a.dflash2:
-            ap.error("--into takes --undo-dir and one of --dspark, --dfly, --drafter, --dmtp or --roll-back, and nothing else")
+        if not a.into or not a.undo_dir or bool(a.dspark) + bool(a.dfly) + bool(a.drafter) + bool(a.dmtp) + bool(a.codec_encoder) + a.roll_back != 1 or a.out or a.gguf or a.sections_from or a.checkpoint or a.requant_dense_q6k or a.dflash2:
+            ap.error("--into takes --undo-dir and one of --dspark, --dfly, --drafter, --dmtp, --codec-encoder or --roll-back, and nothing else")
         if a.drafter:
             from dflash2_attach import add_dflash2
             add_dflash2(a, source_record)
@@ -637,6 +637,9 @@ def main():
         elif a.dfly:
             from dfly_attach import add_dfly
             add_dfly(a, source_record)
+        elif a.codec_encoder:
+            from checkpoint_zonos3 import add_codec_encoder
+            add_codec_encoder(a, source_record, die)
         else:
             add_dspark(a)
         return
@@ -731,14 +734,14 @@ def main():
             ap.error("--mlp-nvfp4 goes with a gemma4 --checkpoint")
         if (Path(a.checkpoint) / "params.json").is_file() and (Path(a.checkpoint) / "wave_encoder.safetensors").is_file():
             if a.drafter or a.dflash2 or a.head:
-                ap.error("a ZONOS3 --checkpoint takes only --out, --decoder, --name, --workers and --force")
+                ap.error("a ZONOS3 --checkpoint takes only --out, --decoder, --codec-encoder, --name, --workers and --force")
             if not a.decoder or not Path(a.decoder).is_file():
                 ap.error("a ZONOS3 --checkpoint needs --decoder FILE")
             import checkpoint_zonos3 as Z
             Z.build(a, Job, fingerprint, die)
             return
-        if a.decoder:
-            ap.error("--decoder goes with a ZONOS3 --checkpoint")
+        if a.decoder or a.codec_encoder:
+            ap.error("--decoder and --codec-encoder go with a ZONOS3 --checkpoint")
         if checkpoint_model_type(Path(a.checkpoint)) in ("gemma4", "gemma4_unified"):
             if a.head:
                 ap.error("--head goes with a qwen35 checkpoint")

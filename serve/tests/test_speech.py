@@ -61,7 +61,10 @@ while ask := asks.get():
         token = {"token": {"bytes": "c3a9", "logprob": -0.5}, "top": [{"bytes": "65", "logprob": -2}]} if "top_logprobs" in body else {}
         write(json.dumps({"samples": len(samples) // 4, **body}), **token); write("!", **token)
         done(prompt_rows=5, tokens=2); continue
-    if task == "generate": say(b"AUDIO 88200\n" + b"\0\x10" * 44100); done(frames=15); continue
+    if task == "continue":
+        want = {"task": "continue", "samples": len(samples) // 4, "temperature": 0.5, "max_frames": 30}
+        if body != want: say(b"BAD " + json.dumps(body).encode() + b"\n"); continue
+    if task in ("generate", "continue"): say(b"AUDIO 88200\n" + b"\0\x10" * 44100); done(frames=15); continue
     text = body["text"]
     if text == "bad": say(b"BAD too long\n"); continue
     if text == "die": say(b"AUDIO 2\n\n\n"); sys.exit(3)
@@ -167,7 +170,24 @@ class TestSpeech(unittest.TestCase):
             {"samples": 44100, "transcript": "one"}, {"samples": 44100, "transcript": ""}]})
         self.assertEqual(len(samples), 2 * 44100 * 4)
 
-    def test_a_hang_up_stops_the_engine(self):
+    def test_the_sound_of_earlier_turns_follows_the_voices(self):
+        request, samples = requests.speech({"input": "x", "voice": {"audio": wav(44100)}, "history": [
+            {"text": "a", "audio": wav(100)}, {"text": "b", "speaker": 2}, {"text": "c", "audio": wav(200)}]})
+        self.assertEqual(request["history"], [{"text": "a", "speaker": 1, "samples": 100}, {"text": "b", "speaker": 2},
+                                              {"text": "c", "speaker": 1, "samples": 200}])
+        self.assertEqual(len(samples), (44100 + 100 + 200) * 4)
+
+    def test_a_recording_goes_on(self):
+        clip, path = base64.b64decode(wav(16000, 16000)), "/v1/audio/continuations"
+        status, data = self.form(path, "file", clip, temperature="0.5", max_seconds="2", sample_rate="22050")
+        self.assertEqual(status, 200, data)
+        with wave.open(io.BytesIO(data)) as w:
+            self.assertEqual(w.getframerate(), 22050)
+        events = self.events(self.form(path, "file", clip, temperature="0.5", max_frames="30", stream_format="sse", response_format="pcm"))
+        self.assertEqual(events[-1]["type"], "speech.audio.done")
+        for fields in ({"max_seconds": "0"}, {"max_seconds": "nan"}, {"max_frames": "x"}, {"prompt": "rain"}):
+            self.assertEqual(self.form(path, "file", clip, **fields)[0], 400, fields)
+        self.assertEqual(self.form(path, "sound", clip)[0], 400)
         for form in ("pcm", "wav"):
             self.mark.unlink(missing_ok=True)
             c = http.client.HTTPConnection(*self.httpd.server_address[:2], timeout=20)

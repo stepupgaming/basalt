@@ -37,18 +37,19 @@ public:
 
     /// Takes finished samples, in order; false ends the request.
     using Sound = std::function<bool(const float* pcm, size_t n)>;
-    /// Speaks `request` with `voices` (its own `voices` are replaced by their latents).
-    /// `more` gives a live request its text: what came since the last call (when told to wait, once there is some), and
-    /// whether that was the end.
-    using MoreText = std::function<bool(bool wait, std::string& text)>;
-    SpeechResult speak(SpeechRequest request, const std::vector<VoiceSound>& voices, const Sound& sound,
-                       const std::function<bool()>& cancelled, const MoreText& more = {});
-
-    /// A sound of a conversation: parts[part] of turns[turn].
+    /// A sound of a conversation: parts[part] of turns[turn]; of a speech request, history[turn]'s.
     struct TurnSound {
         size_t turn = 0, part = 0;
         std::vector<float> pcm;
     };
+    /// Speaks `request` with `voices` (its own `voices` are replaced by their latents), after what was said in `said`.
+    /// Continue goes on from the end of `recording`. `more` gives a live request its text: what came since the last call
+    /// (when told to wait, once there is some), and whether that was the end.
+    using MoreText = std::function<bool(bool wait, std::string& text)>;
+    SpeechResult speak(SpeechRequest request, const std::vector<VoiceSound>& voices, const std::vector<float>& recording,
+                       const std::vector<TurnSound>& said, const Sound& sound, const std::function<bool()>& cancelled,
+                       const MoreText& more = {});
+
     /// Takes the answer as it is written; false ends the request.
     using Words = std::function<bool(const TextPiece&)>;
     /// Waits for the next stretch of a live recording, in whole frames of kFrameSamples but for the last; true with the last.

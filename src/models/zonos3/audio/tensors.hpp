@@ -12,7 +12,7 @@
 
 namespace basalt::models::zonos3::audio {
 
-enum class Stored { F32, F16, BF16, Q8_0 };
+enum class Stored { F32, F16, BF16, Q8_0, F64 };
 
 struct Tensor {
     std::string name;
@@ -20,6 +20,9 @@ struct Tensor {
     std::vector<int64_t> shape;   ///< row major: the last dimension varies fastest
     const uint8_t* data = nullptr;
 };
+
+/// The `count` values of an F32 or BF16 tensor; throws std::runtime_error, naming it, for any other.
+std::vector<float> values(const Tensor& t, size_t count);
 
 /// Throws std::runtime_error, naming the tensor, for one that is missing.
 class Tensors {

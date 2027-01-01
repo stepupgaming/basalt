@@ -38,22 +38,6 @@ int integer(const program::grammar::JsonValue& v, const char* key) {
 int rows_of(const Tensor& t) { return t.shape.size() == 2 ? (int) t.shape[0] : 0; }
 int cols_of(const Tensor& t) { return t.shape.size() == 2 ? (int) t.shape[1] : 0; }
 
-Layer read_layer(Store& store, const Tensors& t, const std::string& p, const Shape& shape, Hold hold) {
-    const int w = shape.width;
-    Layer l;
-    l.norm1 = store.vector(t.at(p + "norm1.weight"), w);
-    l.bias1 = store.vector(t.at(p + "norm1.bias"), w);
-    l.norm2 = store.vector(t.at(p + "norm2.weight"), w);
-    l.bias2 = store.vector(t.at(p + "norm2.bias"), w);
-    l.attention_scale = store.vector(t.at(p + "attention_scale"), w);
-    l.hidden_scale = store.vector(t.at(p + "ffn_scale"), w);
-    l.qkv = store.matrix(t.at(p + "qkv.weight"), 3 * w, w, hold);
-    l.out = store.matrix(t.at(p + "attention_out.weight"), w, w, hold);
-    l.up = store.matrix(t.at(p + "ffn.0.weight"), shape.hidden, w, hold);
-    l.down = store.matrix(t.at(p + "ffn.3.weight"), w, shape.hidden, hold);
-    return l;
-}
-
 Stage read_stage(Store& store, const Tensors& t, const program::grammar::JsonValue& d, int lookahead, int& columns, Hold hold) {
     const auto* name = d.get("prefix");
     if (!name) throw std::runtime_error("a stage of the layout has no prefix");
@@ -72,7 +56,7 @@ Stage read_stage(Store& store, const Tensors& t, const program::grammar::JsonVal
         const std::string at = p + "layers." + std::to_string(l) + ".";
         if (!t.has(at + "qkv.weight")) break;
         s.shape.hidden = rows_of(t.at(at + "ffn.0.weight"));
-        s.layers.push_back(read_layer(store, t, at, s.shape, hold));
+        s.layers.push_back(read_layer(store, t, at, "ffn.0", "ffn.3", s.shape, hold));
     }
     const Tensor& out = t.at(p + "output_proj.weight");
     s.out = store.matrix(out, rows_of(out), s.shape.width, hold);
@@ -131,14 +115,7 @@ void WaveEncoder::Impl::load(Bytes file, Hold hold) {
 
 // The clip at the model's own rate, silence on both sides of it for the resampler.
 std::vector<float> WaveEncoder::Impl::patches(const float* pcm, int64_t n, int frames) const {
-    const int span = 2 * layout.width + layout.from;
-    const int64_t blocks = (int64_t) frames * (layout.frame / layout.from);
-    std::vector<float> in((size_t) ((int64_t) frames * layout.frame + span)), out((size_t) (blocks * layout.to));
-    std::copy(pcm, pcm + n, in.begin() + layout.width);
-    for (int64_t b = 0; b < blocks; ++b)
-        for (int j = 0; j < layout.to; ++j)
-            out[(size_t) (b * layout.to + j)] = dot(layout.kernel.data() + (size_t) j * span, in.data() + b * layout.from, span);
-    return out;
+    return resample(pcm, n, layout.kernel, layout.from, layout.to, layout.width, (int64_t) frames * (layout.frame / layout.from));
 }
 
 void WaveEncoder::Impl::encode(const float* pcm, int64_t n, std::vector<float>& latents, int frames) {

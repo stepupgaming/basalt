@@ -282,6 +282,73 @@ void test_elements() {
 
 }  // namespace
 
+namespace {
+
+void test_taps(int taps, int dilation, int stride, bool snake) {
+    constexpr int WIDTH = 6, ROWS = 90;
+    const int n = ROWS / stride;
+    const Values x = noise((size_t) ROWS * WIDTH);
+    Values alpha = noise(WIDTH);
+    Reference want((size_t) n * WIDTH * taps);
+    for (int t = 0; t < n; ++t)
+        for (int c = 0; c < WIDTH; ++c)
+            for (int j = 0; j < taps; ++j) {
+                const int from = t * stride + stride - 1 - (taps - 1 - j) * dilation;
+                double v = from < 0 ? 0 : x[(size_t) from * WIDTH + c];
+                if (snake) v += std::pow(std::sin(alpha[c] * v), 2) / (alpha[c] + 1e-9);
+                want[((size_t) t * WIDTH + c) * taps + j] = v;
+            }
+    Store s(stream);
+    const float *in = device(s, x), *a = snake ? device(s, alpha) : nullptr;
+    float* out = s.take<float>(want.size());
+    const int first = n / 3;
+    launch_taps(in, a, out, 0, first, WIDTH, taps, dilation, stride, stream);
+    launch_taps(in, a, out + (size_t) first * WIDTH * taps, first, n - first, WIDTH, taps, dilation, stride, stream);
+    near(snake ? "taps behind a snake" : "taps", host(out, want.size()), want, 1e-5);
+}
+
+void test_gates() {
+    constexpr int WIDTH = 96, ROWS = 37;
+    const Values g = noise((size_t) ROWS * 2 * WIDTH, 3.f);
+    Reference glu((size_t) ROWS * WIDTH), silu(g.size());
+    for (int t = 0; t < ROWS; ++t)
+        for (int c = 0; c < WIDTH; ++c)
+            glu[(size_t) t * WIDTH + c] = g[(size_t) t * 2 * WIDTH + c] / (1 + std::exp(-(double) g[(size_t) t * 2 * WIDTH + WIDTH + c]));
+    for (size_t i = 0; i < g.size(); ++i) silu[i] = g[i] / (1 + std::exp(-(double) g[i]));
+    Store s(stream);
+    float *in = device(s, g), *out = s.take<float>(glu.size());
+    launch_glu(in, out, ROWS, WIDTH, stream);
+    near("gated linear unit", host(out, glu.size()), glu, 1e-5);
+    launch_silu(in, g.size(), stream);
+    near("sigmoid linear unit", host(in, g.size()), silu, 1e-5);
+}
+
+void test_relative_attention(int n) {
+    constexpr int HEADS = 2, DIM = 64, WIDTH = HEADS * DIM, LEFT = 5, RIGHT = 2;
+    const Values g = noise((size_t) n * 3 * WIDTH, 0.7f), places = noise((size_t) (LEFT + RIGHT + 1) * DIM, 0.5f);
+    Reference want((size_t) n * WIDTH);
+    const auto at = [&](int t, int part, int h, int c) { return (double) g[((size_t) t * 3 + part) * WIDTH + h * DIM + c]; };
+    std::vector<double> score((size_t) n);
+    for (int h = 0; h < HEADS; ++h)
+        for (int t = 0; t < n; ++t) {
+            double total = 0;
+            for (int k = 0; k < n; ++k) {
+                const int place = std::clamp(k - t, -LEFT, RIGHT) + LEFT;
+                double v = 0;
+                for (int c = 0; c < DIM; ++c) v += at(t, 0, h, c) * (at(k, 1, h, c) + places[(size_t) place * DIM + c]);
+                total += score[k] = std::exp(v / 8);
+            }
+            for (int k = 0; k < n; ++k)
+                for (int c = 0; c < DIM; ++c) want[(size_t) t * WIDTH + h * DIM + c] += score[k] / total * at(k, 2, h, c);
+        }
+    Store s(stream);
+    float* out = s.take<float>(want.size());
+    launch_relative_attention(device(s, g), device(s, places), out, n, HEADS, LEFT, RIGHT, stream);
+    near("relative attention", host(out, want.size()), want, 1e-4);
+}
+
+}  // namespace
+
 int main() {
     try {
         check(cudaStreamCreate(&stream), "a stream");
@@ -293,6 +360,12 @@ int main() {
         test_attention(64, 3, 40, 0);
         test_attention(64, 2, 33, 0);
         test_elements();
+        test_taps(7, 9, 1, true);
+        test_taps(8, 1, 4, true);
+        test_taps(8, 1, 1, false);
+        test_gates();
+        test_relative_attention(7);
+        test_relative_attention(301);
     } catch (const std::exception& e) {
         expect(false, e.what());
     }

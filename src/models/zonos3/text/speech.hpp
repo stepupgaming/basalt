@@ -9,6 +9,7 @@
 #include "live.hpp"
 #include "prompt.hpp"
 #include "sampler.hpp"
+#include "spoken.hpp"
 #include "tokenizer.hpp"
 
 namespace basalt::models::zonos3 {
@@ -20,11 +21,11 @@ inline constexpr int kMaxFrames = 9000;
 inline constexpr int kMaxReferenceSeconds = 240;        ///< a voice's sound is cut to this before it is encoded
 inline constexpr int kDefaultChunkSize = 1000;          ///< code points
 
-inline constexpr int kGenerateFrames = 30 * kFrameRate; ///< of a described sound, when the request names no length
+inline constexpr int kGenerateFrames = 30 * kFrameRate; ///< of a described or continued sound, when the request names no length
 
 /// Speak: the text in words. Live: text that comes while it is spoken (Backend::more_text). Generate: the sound the text
-/// describes, or any sound when it is empty.
-enum class SpeechTask { Speak, Live, Generate };
+/// describes, or any sound when it is empty. Continue: what follows the sound of `prefix`.
+enum class SpeechTask { Speak, Live, Generate, Continue };
 
 struct SpeechRequest {
     SpeechTask task = SpeechTask::Speak;
@@ -37,8 +38,8 @@ struct SpeechRequest {
     uint32_t seed = 0;                        ///< chunk i draws from seed + i
     Sampling sampling;
     int chunk_size = kDefaultChunkSize;
-    /// A language_code() name, "" or "auto". A language only collapses tabs and line breaks; numbers stay as typed.
-    std::string language;
+    Speller spell;                            ///< of the text and the history: numbers and dates in words
+    std::vector<int32_t> prefix;              ///< Continue: codes [frames][kCodebooks]; only what follows them is given out
     Guidance guidance;                        ///< Speak, Live
     LiveOptions live;                         ///< Live
 };

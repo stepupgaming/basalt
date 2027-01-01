@@ -24,9 +24,9 @@ public:
 
     template <class T>
     T* take(size_t count) { return static_cast<T*>(take_bytes(count * sizeof(T))); }
-    /// An F32 tensor of `count` values.
+    /// An F32 or BF16 tensor of `count` values.
     const float* vector(const Tensor& t, size_t count);
-    /// A matrix of rows x cols.  Under Hold::Q8 one whose columns are no multiple of 32 stays in 16 bits.
+    /// A matrix of rows x cols, where a convolution's channels and taps together are the columns.  Under Hold::Q8 one whose columns are no multiple of 32 stays in 16 bits.
     Matrix matrix(const Tensor& t, int rows, int cols, Hold hold);
     const float* upload(const std::vector<float>& v);
     size_t bytes() const { return bytes_; }

@@ -34,7 +34,7 @@ def parse_args(description):
     ap.add_argument("--nvfp4", action="store_true", help="Hy4 BF16 GGUF: use NVFP4 routed experts (Hy4.1 defaults to Q6_K and Q5_K, needs --hf-dir)")
     ap.add_argument("--experts-q5k", metavar="LAYERS", help="Hy4.1 BF16 GGUF: Q5_K, not Q6_K, routed experts in these layers (default 1-16,34-41; none: all Q6_K)")
     ap.add_argument("--dense-q6k", action="store_true", help="with --nvfp4: the attention, shared-expert and dense FFN projections as Q6_K")
-    ap.add_argument("--into", metavar="PACK.basalt", help="with --dspark, --dfly, --drafter or --dmtp: add it to this pack, whose other sections stay as they are")
+    ap.add_argument("--into", metavar="PACK.basalt", help="with --dspark, --dfly, --drafter, --dmtp or --codec-encoder: add it to this pack, whose other sections stay as they are")
     ap.add_argument("--undo-dir", metavar="DIR", help="with --into: a new directory for what --roll-back restores")
     ap.add_argument("--roll-back", action="store_true", help="with --into and --undo-dir: restore the pack as it was")
     ap.add_argument("--out", help="the .basalt file to write")
@@ -111,6 +111,8 @@ def parse_args(description):
                     help="with --exl3: the n-gram table is BASE's even when DIR holds ngram_embedding.safetensors")
     ap.add_argument("--workers", type=int, default=16, help="with --checkpoint or --exl3: converter processes")
     ap.add_argument("--decoder", metavar="FILE", help="with a ZONOS3 --checkpoint: the codec decoder's GGUF")
+    ap.add_argument("--codec-encoder", metavar="DIR", help="with a ZONOS3 --checkpoint, or --into a zonos3 pack: the codec's "
+                    "encoder (codec_encoder.safetensors and teacher.safetensors), for going on from a recording")
     ap.add_argument("--drafter", metavar="DIR", help="with a qwen35 --checkpoint: a DFlash 2 block drafter (z-lab's "
                     "DFlash2DraftModel safetensors and config.json) added as dflash.* tensors; with a gemma4 "
                     "--checkpoint: Google's assistant drafter added as assistant.* tensors; with --into a qwen4exp pack: "

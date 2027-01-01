@@ -67,6 +67,8 @@ public:
         case Flag::out: o.out = text; break;
         case Flag::hear: o.hear = text; break;
         case Flag::translate: o.translate = text; break;
+        case Flag::extend: o.extend = text; break;
+        case Flag::language: o.language = text; break;
         default: return false;
         }
         return true;
@@ -75,7 +77,8 @@ public:
         const Options& o = static_cast<const Options&>(common);
         if (o.serve || o.gpu_plan) return std::nullopt;
         if (!o.hear.empty()) {
-            if (o.text_file.empty() && o.out.empty() && o.voices.empty() && (o.translate.empty() || o.text.empty())) return std::nullopt;
+            const bool speaks = !o.text_file.empty() || !o.out.empty() || !o.voices.empty() || !o.extend.empty() || !o.language.empty();
+            if (!speaks && (o.translate.empty() || o.text.empty())) return std::nullopt;
             basalt::log::error("basalt", "--hear writes its answer out: it takes --instructions, and --translate or a question in --text");
             return 2;
         }
@@ -83,8 +86,13 @@ public:
             basalt::log::error("basalt", "--translate needs the recording: --hear FILE.wav");
             return 2;
         }
-        if (o.text.empty() == o.text_file.empty()) {
-            basalt::log::error("basalt", "give the words to speak with --text or --text-file, or a recording with --hear (or --serve)");
+        if (!o.extend.empty()) {
+            if (!o.text.empty() || !o.text_file.empty() || !o.voices.empty() || !o.instructions.empty() || !o.language.empty()) {
+                basalt::log::error("basalt", "--extend goes on from the recording alone: it takes no words, voice or instructions");
+                return 2;
+            }
+        } else if (o.text.empty() == o.text_file.empty()) {
+            basalt::log::error("basalt", "give the words to speak with --text or --text-file, or a recording with --hear or --extend (or --serve)");
             return 2;
         }
         if (o.out.empty()) {

@@ -64,4 +64,21 @@ void launch_unmerge(const float* x, float* y, int n, int width, int m, cudaStrea
 /// [n][log magnitudes | phases] in place to [n][real | imaginary]
 void launch_polar(float* x, int n, int bins, float max_log, cudaStream_t s);
 
+// the codec's encoder (encoder.cu)
+
+/// What a causal convolution of `taps` sees, for its output rows first .. first + n, so that launch_linear is the
+/// convolution: y[t][c taps + j] = f(x[(t + 1) stride - 1 - (taps - 1 - j) dilation][c]), rows before x being zero, with
+/// f(v) = v + sin(alpha[c] v)^2 / alpha[c], or v when alpha is null.
+void launch_taps(const float* x, const float* alpha, float* y, int64_t first, int n, int width, int taps, int dilation,
+                 int stride, cudaStream_t s);
+/// x = x sigmoid(x)
+void launch_silu(float* x, size_t count, cudaStream_t s);
+/// y[t][c] = g[t][c] sigmoid(g[t][width + c])
+void launch_glu(const float* g, float* y, int n, int width, cudaStream_t s);
+/// Attention of every row of g [n][q | k | v] over all n <= RELATIVE_ROWS, in heads of 64.  Each key has
+/// places[clamp(key - query, -left, right) + left] added for the query it meets.
+inline constexpr int RELATIVE_ROWS = 1024;
+void launch_relative_attention(const float* g, const float* places, float* out, int n, int heads, int left, int right,
+                               cudaStream_t s);
+
 }  // namespace basalt::models::zonos3::audio

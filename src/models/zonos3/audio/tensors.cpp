@@ -36,9 +36,12 @@ Tensor from_header(const std::string& name, const Json& d, Bytes data) {
     require(type && shape && at && at->items.size() == 2, name + ": a bad entry");
     Tensor t;
     t.name = name;
-    require(type->s == "F32" || type->s == "F16" || type->s == "BF16", name + ": type " + type->s + " is not supported here");
-    t.type = type->s == "F32" ? Stored::F32 : type->s == "F16" ? Stored::F16 : Stored::BF16;
-    uint64_t bytes = t.type == Stored::F32 ? 4 : 2;
+    uint64_t bytes = 0;
+    if (type->s == "F64") t.type = Stored::F64, bytes = 8;
+    else if (type->s == "F32") t.type = Stored::F32, bytes = 4;
+    else if (type->s == "F16") t.type = Stored::F16, bytes = 2;
+    else if (type->s == "BF16") t.type = Stored::BF16, bytes = 2;
+    require(bytes != 0, name + ": type " + type->s + " is not supported here");
     for (const Json& v : shape->items) {
         int64_t n = 0;
         require(v.parse_int64(n) && n > 0 && bytes <= data.size / (uint64_t) n, name + ": a bad shape");
@@ -53,6 +56,23 @@ Tensor from_header(const std::string& name, const Json& d, Bytes data) {
 }
 
 }  // namespace
+
+std::vector<float> values(const Tensor& t, size_t count) {
+    size_t n = 1;
+    for (int64_t d : t.shape) n *= (size_t) d;
+    require((t.type == Stored::F32 || t.type == Stored::BF16) && n == count,
+            t.name + ": expected " + std::to_string(count) + " F32 or BF16 values");
+    std::vector<float> out(count);
+    if (t.type == Stored::F32) std::memcpy(out.data(), t.data, count * sizeof(float));
+    else
+        for (size_t i = 0; i < count; ++i) {
+            uint16_t half;
+            std::memcpy(&half, t.data + 2 * i, 2);
+            const uint32_t bits = (uint32_t) half << 16;
+            std::memcpy(&out[i], &bits, 4);
+        }
+    return out;
+}
 
 const Tensor& Tensors::at(const std::string& name) const {
     const auto it = by_name_.find(name);

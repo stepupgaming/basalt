@@ -89,15 +89,27 @@ void read_speech(const Json& j, const std::vector<float>& samples, Ask& ask) {
     if (!j.is_object()) refuse("the request is not an object");
     SpeechRequest& r = ask.speech;
     Samples sounds(samples);
+    // The members come sorted by name, the samples with the voices first: so the voices are read before the rest.
+    if (const Json* voices = member(j, "voices"))
+        for (const Json& one : items(*voices, "voices")) {
+            const Json* n = member(one, "samples");
+            if (!n) refuse("a voice has no samples");
+            VoiceSound sound;
+            sound.pcm = sounds.take(*n);
+            if (const Json* said = member(one, "transcript")) sound.transcript = text(*said, "transcript");
+            ask.voices.push_back(std::move(sound));
+        }
     for (const auto& [key, v] : j.members) {
-        if (v.type == Json::Type::Null || read_sampling(key, v, r.sampling, r.seed)) continue;
+        if (v.type == Json::Type::Null || key == "voices" || read_sampling(key, v, r.sampling, r.seed)) continue;
         if (key == "task") {
             const std::string& task = text(v, key);
             if (task == "live") r.task = SpeechTask::Live;
             else if (task == "generate") r.task = SpeechTask::Generate;
+            else if (task == "continue") r.task = SpeechTask::Continue;
             else if (task != "speak") refuse("unknown task " + task);
         } else if (key == "text") r.text = text(v, key);
-        else if (key == "language") r.language = text(v, key);
+        else if (key == "language") r.spell = speller(text(v, key));
+        else if (key == "samples") ask.recording = sounds.take(v);
         else if (key == "pauses") r.pauses = flag(v, key);
         else if (key == "max_frames") r.max_frames = (int) number(v, key, 1, kMaxFrames, true);
         else if (key == "chunk_size") r.chunk_size = (int) number(v, key, 1, 1e6, true);
@@ -112,16 +124,8 @@ void read_speech(const Json& j, const std::vector<float>& samples, Ask& ask) {
                 HistoryTurn turn;
                 if (const Json* said = member(one, "text")) turn.text = text(*said, "history.text");
                 if (const Json* who = member(one, "speaker")) turn.speaker = (int) number(*who, "history.speaker", 1, 16, true);
+                if (const Json* n = member(one, "samples")) ask.sounds.push_back({r.history.size(), 0, sounds.take(*n)});
                 r.history.push_back(std::move(turn));
-            }
-        } else if (key == "voices") {
-            for (const Json& one : items(v, key)) {
-                const Json* n = member(one, "samples");
-                if (!n) refuse("a voice has no samples");
-                VoiceSound sound;
-                sound.pcm = sounds.take(*n);
-                if (const Json* said = member(one, "transcript")) sound.transcript = text(*said, "transcript");
-                ask.voices.push_back(std::move(sound));
             }
         } else refuse("unknown field " + key);
     }

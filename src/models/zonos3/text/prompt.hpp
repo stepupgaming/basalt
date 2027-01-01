@@ -5,7 +5,6 @@
 #include <array>
 #include <cstdint>
 #include <deque>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -67,9 +66,8 @@ int chunk_max_frames(const std::string& text);
 std::vector<int32_t> text_ids(const TextTokenizer& tokenizer, const std::string& text);
 /// Model ids with [speaker:k], [backchannel:speaker:k] and [pause:x] as their single ids.
 std::vector<int32_t> chat_text_ids(const TextTokenizer& tokenizer, const std::string& text);
-/// `transform` applied to the text between those tags.
-std::string map_outside_special_surfaces(const std::string& text,
-                                         const std::function<std::string(const std::string&)>& transform);
+/// The text with `open` before and `close` after each of those tags.
+std::string mark_special_surfaces(const std::string& text, char32_t open, char32_t close);
 /// Whether the text has a [speaker:k] or [backchannel:speaker:k] tag.
 bool has_speaker_tags(const std::string& text);
 /// The text without its acting tags ([laughs], [whispering]); speaker, backchannel and pause tags stay.

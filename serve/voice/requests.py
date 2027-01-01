@@ -9,7 +9,7 @@ from serve.voice.audio import TYPES, decode
 from serve.voice.store import VOICE_MAX_S, VoiceStore
 
 FRAMES_S = 15                       # the model's frames a second
-GENERATE_S = 30                     # of sound made from a description, unless the request says
+GENERATE_S = 30                     # of sound made from a description or after a recording, unless the request says
 SAMPLING = ("seed", "temperature", "top_k", "top_p", "repetition_penalty")
 GUIDANCE = ("reference_cfg", "instruction_cfg", "tag_cfg")
 VOICES = ("voice", "ref_audio", "ref_text", "references", "instructions")
@@ -18,6 +18,7 @@ LENGTH = ("max_frames", "max_new_tokens", "max_seconds")
 SPEECH = ("model", "input", "speed", "history", "language", "pauses", "chunk_size", *VOICES, *SAMPLING, *GUIDANCE, *SOUND_OUT, *LENGTH)
 LIVE = ("language", "pauses", "lookahead", "response_format", "sample_rate", *VOICES, *SAMPLING, *GUIDANCE, *LENGTH)
 GENERATION = ("model", "prompt", *SAMPLING, *SOUND_OUT, *LENGTH)
+CONTINUATION = ("model", *SAMPLING, *SOUND_OUT, *LENGTH)
 CHAT = ("model", "messages", "task", "modalities", "max_tokens", "max_completion_tokens", "max_new_tokens", "stream", "stream_options",
         "logprobs", "top_logprobs", "user", "metadata", "store", *SAMPLING)
 COMPLETION = ("model", "prompt", "max_tokens", "max_new_tokens", "stream", "stream_options", "user", *SAMPLING)
@@ -158,9 +159,12 @@ def speech(body, store: VoiceStore | None = None) -> tuple[dict, bytes]:
         out["history"] = []
         for turn in _list(body["history"], "history"):
             turn = check(turn, ("text", "speaker", "audio"))
+            said = {"text": text(turn.get("text"), "history.text"), "speaker": turn.get("speaker", 1)}
             if "audio" in turn:
-                raise ValueError("history.audio is not supported: give the turn's text")
-            out["history"].append({"text": text(turn.get("text"), "history.text"), "speaker": turn.get("speaker", 1)})
+                pcm = sound(turn["audio"], "history.audio")
+                said["samples"] = len(pcm) // 4
+                samples += pcm                 # behind the voices, in the order of the turns
+            out["history"].append(said)
     return out, samples
 
 
@@ -178,6 +182,14 @@ def generation(body) -> dict:
     return {"task": "generate", "text": body["prompt"], **{k: body[k] for k in SAMPLING if k in body}, **_frames(body, GENERATE_S)}
 
 
+def continuation(fields: dict, data: bytes) -> tuple[dict, bytes]:
+    """POST /v1/audio/continuations."""
+    body = check(fields, CONTINUATION)
+    samples = decode(data, "file")
+    return {"task": "continue", "samples": len(samples) // 4, **{k: body[k] for k in SAMPLING if k in body},
+            **_frames(body, GENERATE_S)}, samples
+
+
 def _written(body: dict, max_tokens: int | None = None) -> dict:
     out = {k: body[k] for k in SAMPLING if k in body}
     n = body.get("max_completion_tokens", body.get("max_tokens", body.get("max_new_tokens", max_tokens)))
@@ -192,9 +204,9 @@ def form_fields(fields: dict) -> dict:
             if value.lower() not in ("true", "false", "1", "0"):
                 raise ValueError(f"{name} must be true or false")
             out[name] = value.lower() in ("true", "1")
-        elif name in (*SAMPLING, "max_new_tokens"):
+        elif name in (*SAMPLING, *LENGTH, "sample_rate"):
             try:
-                out[name] = float(value) if name in ("temperature", "top_p", "repetition_penalty") else int(value)
+                out[name] = float(value) if name in ("temperature", "top_p", "repetition_penalty", "max_seconds") else int(value)
             except ValueError:
                 raise ValueError(f"{name} must be a number") from None
         else:

@@ -30,12 +30,13 @@ void check(const SpeechRequest& r) {
         if (turn.frames < 0 || turn.codes.size() != (size_t) turn.frames * kCodebooks)
             throw_invalid("a history turn's codes are not [frames][%d]", kCodebooks);
     }
+    if (r.task == SpeechTask::Continue && (r.prefix.empty() || r.prefix.size() % kCodebooks != 0))
+        throw_invalid("there is no sound to go on from");
 }
 
-std::string prepare(const std::string& text, bool collapse) {
-    std::string out = normalize_tags(text);
-    if (collapse) out = map_outside_special_surfaces(out, collapse_line_breaks);
-    return drop_short_pauses(out);
+std::string prepare(const std::string& text, const Speller& spell) {
+    const std::string out = normalize_tags(text);
+    return drop_short_pauses(spell ? spell(out) : out);
 }
 
 Prompt generate_prompt(const TextTokenizer& tokenizer, const std::string& text, int max_frames) {
@@ -52,10 +53,12 @@ Prompt generate_prompt(const TextTokenizer& tokenizer, const std::string& text, 
     return prompt;
 }
 
-bool names_language(const SpeechRequest& r) {
-    if (r.language.empty() || r.language == "auto") return false;
-    (void) language_code(r.language);   // refuses an unknown one
-    return true;
+Prompt continue_prompt(const std::vector<int32_t>& prefix, int max_frames) {
+    Prompt prompt;
+    prompt.ops.push_back(text_op({kBos, kEos}));
+    prompt.ops.push_back(span_op(prefix, false));
+    prompt.program = std::make_unique<AudioOnce>(max_frames, prefix);
+    return prompt;
 }
 
 class Speaker {
@@ -68,14 +71,19 @@ public:
         check(request_);
         if (request_.task != SpeechTask::Speak) {
             std::vector<Prompt> prompts;
-            if (request_.task == SpeechTask::Live)
-                prompts = live_prompts(tokenizer_, voices_, request_.instructions, request_.pauses, request_.live, kLatentsPerRow, request_.guidance);
-            else
-                prompts.push_back(generate_prompt(tokenizer_, request_.text, request_.max_frames.value_or(kGenerateFrames)));
+            const int most = request_.max_frames.value_or(kGenerateFrames);
+            if (request_.task == SpeechTask::Live) {
+                LiveOptions live = request_.live;
+                live.prepare = [this](const std::string& text) { return prepare(text, request_.spell); };
+                prompts = live_prompts(tokenizer_, voices_, request_.instructions, request_.pauses, live, kLatentsPerRow, request_.guidance);
+            } else {
+                prompts.push_back(request_.task == SpeechTask::Continue ? continue_prompt(request_.prefix, most)
+                                                                        : generate_prompt(tokenizer_, request_.text, most));
+            }
             if (!sample_sound(prompts, request_.seed, nullptr, err) || !backend_.on_chunk_end(0, 1, err)) return false;
             return spoke(err);
         }
-        for (HistoryTurn& turn : history_) turn.text = prepare(turn.text, names_language(request_));
+        for (HistoryTurn& turn : history_) turn.text = prepare(turn.text, request_.spell);
         const std::vector<std::string> chunks = speech_chunks(request_);
         for (size_t i = 0; i < chunks.size(); ++i) {
             // the first chunk that speaks gives the others their voice
@@ -223,7 +231,7 @@ private:
 }  // namespace
 
 std::vector<std::string> speech_chunks(const SpeechRequest& request) {
-    const std::string text = drop_enclosing_quote(prepare(request.text, names_language(request)));
+    const std::string text = drop_enclosing_quote(prepare(request.text, request.spell));
     if (text.empty()) throw_invalid("the input has no text to speak once markup is removed");
     if (request.chunk_size < 1) throw_invalid("the chunk size must be at least 1");
     // a dialogue's turns cannot be split at sentence ends

@@ -42,6 +42,22 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+/// Mono 44.1 kHz audio to the codes of the Codec below.  Its weights stay where they are mapped: a call takes them to
+/// the card a layer at a time, so that nothing is held between calls.
+class CodecEncoder {
+public:
+    /// Both sections must outlive the encoder.
+    static std::unique_ptr<CodecEncoder> open(Bytes encoder, Bytes teacher, void* stream, std::string& err);
+    ~CodecEncoder();
+    /// `codes` becomes [frames][codebooks], frames = ceil(n / 2940).
+    bool encode(const float* pcm, int64_t n, std::vector<int32_t>& codes, int& frames, std::string& err);
+
+private:
+    struct Impl;
+    explicit CodecEncoder(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
 /// Latents to the rows that stand for a reference in the prompt.
 class Refcomp {
 public:

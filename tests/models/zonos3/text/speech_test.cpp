@@ -275,12 +275,18 @@ void dialogue(const TextTokenizer& tokenizer) {
     CHECK(cut.status == SpeechStatus::Done && cut.frames == 12 && cut.length_stop);
 }
 
+std::string seven(const std::string& text) {
+    std::string out = text;
+    if (const size_t at = out.find('7'); at != std::string::npos) out.replace(at, 1, "seven");
+    return out;
+}
+
 void prepared_text(const TextTokenizer& tokenizer) {
     SpeechRequest request = request_of("\"Hello [pause:0.1] there\"");
     CHECK((speech_chunks(request) == std::vector<std::string>{"Hello there"}));
-    request.text = "a [speaker:1]\tb";
-    request.language = "en";
-    CHECK((speech_chunks(request) == std::vector<std::string>{"a [speaker:1] b"}));
+    request.text = "a <b>7</b> [pause:0.1] b";
+    request.spell = seven;   // after the tags, before the short pauses are dropped
+    CHECK((speech_chunks(request) == std::vector<std::string>{"a seven b"}));
 
     FakeModel model;
     model.spans = {10};
@@ -314,7 +320,8 @@ void refusals(const TextTokenizer& tokenizer) {
     CHECK(refused([](SpeechRequest& r) { r.sampling.top_k = -1; }));
     CHECK(refused([](SpeechRequest& r) { r.sampling.repetition_penalty = 0.5f; }));
     CHECK(refused([](SpeechRequest& r) { r.chunk_size = 0; }));
-    CHECK(refused([](SpeechRequest& r) { r.language = "xx"; }));
+    CHECK(refused([](SpeechRequest& r) { r.task = SpeechTask::Continue; }));
+    CHECK(refused([](SpeechRequest& r) { r.task = SpeechTask::Continue, r.prefix.assign(kCodebooks + 1, 5); }));
     CHECK(refused([](SpeechRequest& r) { r.voices = {Reference{}}; }));
     CHECK(refused([](SpeechRequest& r) { r.voices = {voice_of(2 * kMaxRows)}; }));   // longer than the model's rows
 }
@@ -376,6 +383,23 @@ void generated_sound(const TextTokenizer& tokenizer) {
     }
 }
 
+// The prompt ends in the recording's codes, and only what the model adds is given out.
+void continued_sound(const TextTokenizer& tokenizer) {
+    FakeModel model;
+    model.spans = {12};
+    SpeechRequest request = request_of("");
+    request.task = SpeechTask::Continue;
+    request.prefix.assign(4 * kCodebooks, 5);
+    const SpeechResult result = speak(tokenizer, request, model);
+    CHECK(result.status == SpeechStatus::Done && result.frames == 12 && result.chunks == 1);
+    CHECK((model.calls == Calls{"begin", "end 0/1"}));
+    const Rows& prompt = model.prompts[0];
+    CHECK(prompt.n == 2 + 4);
+    CHECK(prompt.tokens[kCodebooks] == kBos && prompt.tokens[kRowWidth + kCodebooks] == kEos);
+    CHECK(prompt.tokens[2 * kRowWidth] == 5);
+    CHECK(model.frames[0].size() == 12 * (size_t) kCodebooks);
+}
+
 std::vector<int32_t> text_column(const std::vector<int32_t>& rows) {
     std::vector<int32_t> out;
     for (size_t i = kCodebooks; i < rows.size(); i += kRowWidth) out.push_back(rows[i]);
@@ -401,6 +425,17 @@ void live_text(const TextTokenizer& tokenizer) {
     CHECK(std::count(fed.begin(), fed.end(), kAssistant) == 1);
     CHECK(result.frames == 15 + 18);
 
+    const auto spoken = [&](const char* text, const Speller& spell) {
+        FakeModel m;
+        m.spans = {15};
+        m.words = {{text, true}};
+        request.spell = spell;
+        CHECK(speak(tokenizer, request, m).status == SpeechStatus::Done);
+        return m.fed[0];
+    };
+    CHECK(spoken("One of 7.", seven) == spoken("One of seven.", {}));
+    CHECK(spoken("One of 7.", {}) != spoken("One of seven.", {}));
+
     FakeModel silent;
     silent.spans = {5};
     silent.words = {{"  ", true}};
@@ -413,6 +448,7 @@ int main() {
     const TextTokenizer tokenizer = make_tokenizer();
     guidance(tokenizer);
     generated_sound(tokenizer);
+    continued_sound(tokenizer);
     live_text(tokenizer);
     one_chunk(tokenizer);
     length_stop(tokenizer);

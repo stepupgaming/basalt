@@ -374,6 +374,10 @@ def make_handler(engine: SpeechEngine, name: str, shared, names: set[str], store
             body = json.loads(self._body())
             self._sound(requests.generation(body), b"", body)
 
+        def _continuation(self) -> None:
+            fields, data = self._form("file")
+            self._sound(*requests.continuation(fields, data), fields)
+
         def _heard(self, translate: bool) -> None:
             fields, data = self._form("file")
             self._transcript(*requests.heard(fields, data, translate), fields.get("response_format", "json"), fields.get("stream", False))
@@ -388,7 +392,8 @@ def make_handler(engine: SpeechEngine, name: str, shared, names: set[str], store
 
     POSTS = {"/v1/audio/speech": Handler._speech, "/v1/audio/transcriptions": lambda h: h._heard(False),
              "/v1/audio/translations": lambda h: h._heard(True), "/v1/chat/completions": Handler._chat,
-             "/v1/completions": Handler._complete, "/v1/audio/generations": Handler._generation}
+             "/v1/completions": Handler._complete, "/v1/audio/generations": Handler._generation,
+             "/v1/audio/continuations": Handler._continuation}
     if store:
         POSTS[VOICES] = Handler._add_voice
     return Handler

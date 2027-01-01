@@ -1,18 +1,24 @@
 # ZONOS3-Small
 
-Zyphra's speech model, in both directions. Text to 44.1 kHz speech, in a voice of its own or one cloned from a recording, and
-other sounds from a description. Sound to text: transcripts, with speakers and pauses if asked, translations, descriptions of a
-sound, and chat about it.
+Zyphra's speech model, in both directions. Text to 44.1 kHz speech, in a voice of its own or one cloned from a recording, other
+sounds from a description, and a recording carried on in its own sound. Sound to text: transcripts, with speakers and pauses if
+asked, translations, descriptions of a sound, and chat about it.
 
 ## Pack
 
 Built from Zyphra's NVFP4 checkpoint, the audio codec and the voice encoders included:
 
 ```
-python tools/convert/convert.py --checkpoint DIR --out ZONOS3-Small-NVFP4.basalt
+python tools/convert/convert.py --checkpoint DIR --decoder zac.gguf --codec-encoder ENCODER_DIR --out ZONOS3-Small-NVFP4.basalt
 ```
 
-The experts keep the checkpoint's NVFP4 values.
+The experts keep the checkpoint's NVFP4 values. `zac.gguf` is the codec's decoder as a GGUF. `ENCODER_DIR` holds the codec's encoder,
+Zyphra's `codec_encoder.safetensors` and `teacher.safetensors` (2.6 GB): going on from a recording and `history` turns with sound need
+it, and are refused by a pack without it. It can be left out and added later:
+
+```
+python tools/convert/convert.py --codec-encoder ENCODER_DIR --into ZONOS3-Small-NVFP4.basalt --undo-dir DIR
+```
 
 ## Running
 
@@ -34,6 +40,18 @@ basalt --model ZONOS3-Small-NVFP4.basalt --hear talk.wav --translate French
 basalt --model ZONOS3-Small-NVFP4.basalt --hear talk.wav --text "How many people speak?"
 ```
 
+A recording (44.1 kHz WAV) carried on in its own sound; only the new part is written, 30 seconds at most. Needs the codec's
+encoder in the pack:
+
+```
+basalt --model ZONOS3-Small-NVFP4.basalt --extend song.wav --out more.wav
+```
+
+`--language de` (or `pt-BR`, or `German`) has numbers, dates and abbreviations spelled out before they are spoken. That is done by
+Zyphra's own library, zyphra-textnorm 0.3, built with its `capi` feature and put beside the program as `zyphra_textnorm.dll`
+(Linux: `libzyphra_textnorm.so`). Without the library a request that names a language is refused; without a language the text is read
+as typed. It reads 911 as a number, nine hundred and eleven.
+
 As a server: `basalt serve ZONOS3-Small-NVFP4.basalt`. A speech model has a server of its own: it does not share an address
 with other models, and it has no stats page. An unknown field is refused. One request is answered at a time and others wait, also
 for a WebSocket's utterance that is still being typed. A client that hangs up ends its request.
@@ -42,6 +60,7 @@ for a WebSocket's utterance that is still being typed. A client that hangs up en
 | --- | --- |
 | `POST /v1/audio/speech` | text to speech |
 | `POST /v1/audio/generations` | a sound from a description (`prompt`, `max_seconds`) |
+| `POST /v1/audio/continuations` | a sound file carried on in its own sound |
 | `POST /v1/audio/transcriptions` | what is said in a sound file |
 | `POST /v1/audio/translations` | the same in another `language` (default English) |
 | `POST /v1/chat/completions` | chat with text and sound in, text out |
@@ -66,14 +85,25 @@ curl http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" \
 | `voice` | `"default"`, the name of a kept voice, or `{"audio": a sound file in base64, "text": its words}`, or a list of these, one a speaker. Any sample rate |
 | `ref_audio`, `ref_text` | the same as one `voice` given as a sound |
 | `references` | a list of further voices, for `[speaker:2]` and on |
-| `history` | what was said before, for a fitting tone: a list of `{"text", "speaker"}`. Text only |
+| `history` | what was said before, for a fitting tone: a list of `{"text", "speaker", "audio"}`. `audio`, a sound file in base64, may be left out; it needs the codec's encoder in the pack, and `text` must be the words said in it, or the model stops at once. Now and then a take with such a sound leaves out its last sentence (4 of 42): ask again with another `seed` |
 | `instructions` | how to say it: a string or a list |
 | `reference_cfg`, `instruction_cfg`, `tag_cfg` | 1 to 5: how closely to keep to the voice, the instructions and the tags. Each one over 1 makes speech slower |
 | `response_format` | `wav` (default), `pcm`, `mp3`, `opus`, `aac`, `flac` |
 | `sample_rate` | 8000 to 48000; default 44100, and 48000 for `opus` |
 | `stream`, `stream_format` | `stream: true` sends the sound as it is made (always so for `pcm`); `stream_format: "sse"` sends it as events, in base64 |
 | `seed`, `temperature`, `top_k`, `top_p`, `repetition_penalty` | sampling. `top_p` is 0.5 by default, as in Zyphra's server |
-| `max_frames` or `max_seconds`, `chunk_size`, `language`, `pauses` | the longest chunk in frames (15 a second) or seconds, the characters a chunk holds, the text's language, `true` to let the model place pauses |
+| `max_frames` or `max_seconds`, `chunk_size`, `language`, `pauses` | the longest chunk in frames (15 a second) or seconds, the characters a chunk holds, the text's language (its numbers and dates are then spelled out, see above), `true` to let the model place pauses |
+
+### Going on from a recording
+
+```
+curl http://127.0.0.1:8080/v1/audio/continuations -F file=@song.mp3 -F max_seconds=20 -o more.wav
+```
+
+Form fields: `file`; `max_seconds` (30) or `max_frames`; `response_format`, `sample_rate`, `stream` and the sampling fields as for
+speech. The answer holds the new sound alone, in one channel. It works for speech, music and other sounds, and takes no words: what
+is said next is the model's own, and drifts into invented words. The model may also end the sound before `max_seconds`, music above all;
+another `seed` gives another length.
 
 ### Transcription
 
@@ -137,8 +167,5 @@ On an RTX 5060 Ti (16 GB), with a quarter of the experts on the card:
 ## Limits
 
 One card, one request at a time, 16,384 rows of context (text, voices and the chunk's own frames).
-
-Not here, though Zyphra's server has it: going on from a recording in its own sound, and `history` turns with sound (both need the
-codec's encoder, which the pack does not hold); writing out numbers and dates before speaking (`language` only joins lines).
 
 Sounds from a description are hit and miss: of four tried, a cheering crowd came out clear, a piano roughly, rain and a dog did not.

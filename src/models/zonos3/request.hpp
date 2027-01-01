@@ -26,8 +26,9 @@ struct Ask {
     std::vector<VoiceSound> voices;
     // writes
     WriteRequest words;
-    std::vector<float> recording;
-    std::vector<SpeechEngine::TurnSound> sounds;
+    // both
+    std::vector<float> recording;                    ///< to write down, or to go on from
+    std::vector<SpeechEngine::TurnSound> sounds;     ///< of a conversation, or of a speech's history
 };
 
 /// The start's own sampling for speech.

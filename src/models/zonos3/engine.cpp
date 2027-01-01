@@ -23,7 +23,8 @@ namespace {
 
 constexpr const char* kArea = "basalt zonos3";
 constexpr uint64_t kAudioWork = 1ull << 30;   // what encoding a long voice takes for the length of the call
-constexpr size_t kVoicesKept = 16;
+constexpr size_t kVoicesKept = 16, kSaidKept = 64;
+constexpr size_t kTail = 8 * (size_t) kSampleRate;    // heard after a recording that is gone on from
 constexpr size_t kShortestSound = kSampleRate / 10;   // less of it has no words in it
 constexpr int kLanes = 4;                             // a request and its three guidance twins
 
@@ -42,6 +43,8 @@ struct SpeechEngine::Impl {
     std::unique_ptr<WaveEncoder> encoder;
     std::unique_ptr<Refcomp> refcomp;
     std::unique_ptr<Codec> codec;
+    platform::MappedFile codes_file, teacher_file;   // where codes_encoder takes its weights from, a layer at a time
+    std::unique_ptr<CodecEncoder> codes_encoder;     // null in a pack without these sections
     Backbone backbone;
     int moe_layers = 0;
     /// The latents of the voices heard last: a voice is spoken with many times.
@@ -50,11 +53,19 @@ struct SpeechEngine::Impl {
         ContextAudio audio;
     };
     std::deque<Known> known;
+    /// The codes of the sounds heard last: a conversation brings its history again with every turn.
+    struct Coded {
+        std::vector<float> pcm;
+        std::vector<int32_t> codes;
+        int frames = 0;
+    };
+    std::deque<Coded> coded;
 
     ~Impl() {
         encoder.reset();
         refcomp.reset();
         codec.reset();
+        codes_encoder.reset();
         if (stream) cudaStreamDestroy(stream);
     }
 
@@ -74,6 +85,33 @@ struct SpeechEngine::Impl {
         }
         static_cast<ContextAudio&>(out) = it->audio;
         out.transcript = sound.transcript;
+        return true;
+    }
+    bool encode_codes(const std::vector<float>& pcm, std::vector<int32_t>& codes, int& frames, std::string& err) {
+        if (!codes_encoder) throw std::invalid_argument("this pack has no encoder for a recording to go on from, or for the sound of a history turn");
+        auto it = std::find_if(coded.begin(), coded.end(), [&](const Coded& c) { return c.pcm == pcm; });
+        if (it == coded.end()) {
+            Coded one{pcm, {}, 0};
+            if (!codes_encoder->encode(pcm.data(), (int64_t) pcm.size(), one.codes, one.frames, err)) return false;
+            if (coded.size() == kSaidKept) coded.pop_back();
+            coded.push_front(std::move(one));
+            it = coded.begin();
+        }
+        codes = it->codes;
+        frames = it->frames;
+        return true;
+    }
+    /// The codes of a recording's whole frames. The encoder hears it mirrored after its end: silence there would be in the
+    /// last codes, and what follows would begin with it.
+    bool encode_prefix(const std::vector<float>& pcm, std::vector<int32_t>& codes, std::string& err) {
+        const size_t whole = std::max<size_t>(pcm.size() / kFrameSamples, 1);
+        if (whole >= (size_t) options.context) throw std::invalid_argument("the recording is too long to go on from");
+        std::vector<float> heard = pcm;
+        heard.reserve(pcm.size() + kTail);
+        for (size_t i = 0; i < kTail; ++i) heard.push_back(pcm[pcm.size() - 1 - i % pcm.size()]);
+        int frames = 0;
+        if (!encode_codes(heard, codes, frames, err)) return false;
+        codes.resize(whole * kCodebooks);
         return true;
     }
 };
@@ -227,7 +265,7 @@ private:
     bool stopped_ = false;
 };
 
-/// A section of the pack, mapped for the length of a load.
+/// A section of the pack.
 platform::MappedFile map_section(const core::ModelFile& file, const char* name) {
     const core::FileRange r = file.range(name);
     if (r.empty()) throw std::runtime_error(std::string("the pack has no section ") + name);
@@ -269,6 +307,13 @@ bool SpeechEngine::load(core::ModelFile& file, const EngineOptions& o, std::stri
         }
         if (m.encoder->latent_length() != kLatentDim || m.codec->codebooks() != kCodebooks || m.codec->sample_rate() != kSampleRate)
             throw std::runtime_error("the pack's sound parts do not fit its language model");
+        if (!file.range("audio/codec_encoder").empty()) {
+            m.codes_file = map_section(file, "audio/codec_encoder");
+            m.teacher_file = map_section(file, "audio/teacher");
+            m.codes_encoder = CodecEncoder::open({m.codes_file.data(), (size_t) m.codes_file.size()},
+                                                 {m.teacher_file.data(), (size_t) m.teacher_file.size()}, m.stream, err);
+            if (!m.codes_encoder) throw std::runtime_error(err);
+        }
 
         BackboneOptions b;
         b.context = std::min<int64_t>(o.context, kMaxRows);
@@ -298,8 +343,9 @@ bool SpeechEngine::load(core::ModelFile& file, const EngineOptions& o, std::stri
     return true;
 }
 
-SpeechResult SpeechEngine::speak(SpeechRequest request, const std::vector<VoiceSound>& voices, const Sound& sound,
-                                 const std::function<bool()>& cancelled, const MoreText& more) {
+SpeechResult SpeechEngine::speak(SpeechRequest request, const std::vector<VoiceSound>& voices, const std::vector<float>& recording,
+                                 const std::vector<TurnSound>& said, const Sound& sound, const std::function<bool()>& cancelled,
+                                 const MoreText& more) {
     Impl& m = *p_;
     const auto failed = [](SpeechStatus s, std::string why) {
         SpeechResult r;
@@ -308,18 +354,27 @@ SpeechResult SpeechEngine::speak(SpeechRequest request, const std::vector<VoiceS
         return r;
     };
     try {
+        std::string err;
+        const auto t0 = std::chrono::steady_clock::now();
         request.voices.clear();
         for (const VoiceSound& v : voices) {
             if (v.pcm.size() < (size_t) kSampleRate) return failed(SpeechStatus::BadRequest, "a voice needs at least one second of sound");
-            std::string err;
             Reference r;
             if (!m.voice(v, r, err)) return failed(SpeechStatus::Failed, err);
             request.voices.push_back(std::move(r));
         }
+        for (const TurnSound& s : said) {
+            HistoryTurn& turn = request.history.at(s.turn);
+            if (!m.encode_codes(s.pcm, turn.codes, turn.frames, err)) return failed(SpeechStatus::Failed, err);
+        }
+        if (request.task == SpeechTask::Continue && !recording.empty() && !m.encode_prefix(recording, request.prefix, err))
+            return failed(SpeechStatus::Failed, err);
+        const double heard = seconds_since(t0);
         Run run(Feeder(m.backbone, *m.refcomp, Head::Audio), *m.codec,
                 [&m](const std::vector<float>& pcm, ContextAudio& out, std::string& err) { return m.encode(pcm, out, err); }, sound, cancelled, more);
         const SpeechResult r = zonos3::speak(m.tokenizer, request, run);
         m.times = run.times();
+        m.times.sound += heard;
         return r;
     } catch (const std::invalid_argument& e) {
         return failed(SpeechStatus::BadRequest, e.what());

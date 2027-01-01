@@ -53,17 +53,13 @@ const float* Store::upload(const std::vector<float>& v) {
 }
 
 const float* Store::vector(const Tensor& t, size_t count) {
-    size_t n = 1;
-    for (int64_t d : t.shape) n *= (size_t) d;
-    if (t.type != Stored::F32 || n != count)
-        throw std::runtime_error(t.name + ": expected " + std::to_string(count) + " F32 values");
-    float* to = take<float>(count);
-    check(cudaMemcpyAsync(to, t.data, count * sizeof(float), cudaMemcpyHostToDevice, stream_), "an upload");
-    return to;
+    return upload(values(t, count));
 }
 
 Matrix Store::matrix(const Tensor& t, int rows, int cols, Hold hold) {
-    if (t.shape != std::vector<int64_t>{rows, cols})
+    int64_t rest = 1;
+    for (size_t i = 1; i < t.shape.size(); ++i) rest *= t.shape[i];
+    if (t.shape.empty() || t.shape[0] != rows || rest != cols || t.type == Stored::F64)
         throw std::runtime_error(t.name + ": expected " + std::to_string(rows) + " x " + std::to_string(cols));
     const size_t count = (size_t) rows * cols;
     Matrix m;

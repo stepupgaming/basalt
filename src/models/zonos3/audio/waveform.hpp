@@ -13,6 +13,9 @@ float dot(const float* a, const float* b, int n);
 /// A windowed-sinc kernel [to][2 * width + from] from rate `from` to rate `to` (divided by their common factor).
 std::vector<float> sinc_kernel(int from, int to, double lobes, double rolloff, int& width);
 
+/// `blocks` x `to` samples of the clip through such a kernel, silence standing on both sides of it.
+std::vector<float> resample(const float* pcm, int64_t n, const std::vector<float>& kernel, int from, int to, int width, int64_t blocks);
+
 /// A signal that is appended at the end and dropped at the front; index 0 is its first sample ever.
 class Signal {
 public:

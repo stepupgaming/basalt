@@ -467,6 +467,12 @@ hear.doc = {binary = "CLI", default = "", text = "ZONOS 3. Print what is said in
 translate.flag = {value = "LANGUAGE", type = "string", models = ["zonos3"], by_hand = true}
 translate.help = "with --hear: in this language, such as English"
 translate.doc_in = "hear"
+extend.flag = {value = "FILE", type = "string", models = ["zonos3"], by_hand = true}
+extend.help = "go on from the end of this 44.1 kHz WAV in its own sound, to --out"
+extend.doc = {binary = "CLI", default = "", text = "ZONOS 3. Go on from the end of this 44.1 kHz WAV in its own sound, up to 30 seconds; `--out` gets only what is new. Needs a pack with the codec encoder."}
+language.flag = {value = "LANGUAGE", type = "string", models = ["zonos3"], by_hand = true}
+language.help = "the language of --text (de, pt-BR, German): its numbers and dates are then spelled out"
+language.doc = {binary = "CLI", default = "", text = "ZONOS 3. The language of the words to speak, as a code (`de`), a locale (`pt-BR`) or an English name. Numbers, dates and abbreviations are then spelled out before they are spoken, which needs `zyphra_textnorm` beside the program. Without it the text is read as typed."}
 image.flag = {value = "FILE", type = "string", by_hand = true}
 image.help = "a picture for the one-shot prompt: its embedding block goes before the prompt\ntoken at --image-at N (every --image needs one; they rise and stay inside the prompt)"
 image.doc = {binary = "CLI, serve", default = "", text = "A picture for the one-shot prompt: its embedding block goes before the prompt token at index N (every `--image` needs an `--image-at`; they rise and stay inside the prompt). `--image-pad-id` is the prompt token that stands for a picture's rows (`--serve`; default the pack's)."}

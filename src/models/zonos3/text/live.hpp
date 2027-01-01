@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "prompt.hpp"
+#include "spoken.hpp"
 
 namespace basalt::models::zonos3 {
 
@@ -16,6 +17,7 @@ inline constexpr int kMaxLookahead = 3;
 struct LiveOptions {
     std::optional<int> speaker;   ///< the voice that speaks, 1..16
     int lookahead = 1;            ///< words shown to the model before they are spoken, 0..kMaxLookahead
+    Speller prepare;              ///< what is done to the words of a chunk before the model reads them
 };
 
 class LiveSpeech final : public Program {

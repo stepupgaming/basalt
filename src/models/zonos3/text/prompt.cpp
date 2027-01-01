@@ -287,18 +287,19 @@ std::vector<int32_t> chat_text_ids(const TextTokenizer& tokenizer, const std::st
     return out;
 }
 
-std::string map_outside_special_surfaces(const std::string& text,
-                                         const std::function<std::string(const std::string&)>& transform) {
+std::string mark_special_surfaces(const std::string& text, char32_t open, char32_t close) {
     const U32 s = to_utf32(text);
-    std::string out;
+    U32 out;
     size_t pos = 0;
     for (const auto& m : surfaces(s)) {
-        if (m.begin > pos) out += transform(to_utf8(std::u32string_view(s).substr(pos, m.begin - pos)));
-        out += to_utf8(std::u32string_view(s).substr(m.begin, m.end - m.begin));
+        out.append(s, pos, m.begin - pos);
+        out.push_back(open);
+        out.append(s, m.begin, m.end - m.begin);
+        out.push_back(close);
         pos = m.end;
     }
-    if (pos < s.size()) out += transform(to_utf8(std::u32string_view(s).substr(pos)));
-    return out;
+    out.append(s, pos, U32::npos);
+    return to_utf8(out);
 }
 
 bool has_speaker_tags(const std::string& text) {

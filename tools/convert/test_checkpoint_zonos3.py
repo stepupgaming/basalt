@@ -114,9 +114,12 @@ class Fixture:
         self.nv[name] = (codes, scales, g)
 
 
-def convert(d: Path):
-    return subprocess.run([sys.executable, str(HERE / "convert.py"), "--checkpoint", str(d), "--decoder", str(d / "zac.gguf"),
-                           "--out", str(d / "out.basalt"), "--workers", "2"], capture_output=True, text=True)
+def tool(*args):
+    return subprocess.run([sys.executable, str(HERE / "convert.py"), *map(str, args)], capture_output=True, text=True)
+
+
+def convert(d: Path, out="out.basalt", *more):
+    return tool("--checkpoint", d, "--decoder", d / "zac.gguf", "--out", d / out, "--workers", 2, *more)
 
 
 class Zonos3(unittest.TestCase):
@@ -165,6 +168,35 @@ class Zonos3(unittest.TestCase):
         self.assertEqual(self.section("audio/decoder"), b"decoder")
         self.assertEqual(self.section("tokenizer/superbpe.json"), b'{"model": {}}')
         self.assertEqual(self.meta["arch"], "zonos3")
+
+    def test_codec_encoder(self):
+        """Converted along or added later, the pack holds both files whole, and says what it was made from."""
+        enc = self.d / "enc"
+        enc.mkdir()
+        for i, name in enumerate(("codec_encoder", "teacher")):
+            write_safetensors(enc / f"{name}.safetensors", {name: ("F32", [2], np.float32([i, 7]).tobytes())})
+        r = convert(self.d, "along.basalt", "--codec-encoder", enc)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        later = self.d / "later.basalt"
+        later.write_bytes((self.d / "out.basalt").read_bytes())
+        add = ("--into", later, "--codec-encoder", enc, "--undo-dir")
+        r = tool(*add, self.d / "undo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        along = ModelFile(str(self.d / "along.basalt"))
+        for pack in (along, ModelFile(str(later))):
+            for name in ("codec_encoder", "teacher"):
+                self.assertEqual(pack.read(f"audio/{name}"), (enc / f"{name}.safetensors").read_bytes())
+            self.assertEqual(pack.read("gguf"), self.gguf)
+        self.assertEqual(json.loads(ModelFile(str(later)).read("meta"))["sources"], json.loads(along.read("meta"))["sources"])
+
+        again = tool(*add, self.d / "undo2")
+        self.assertIn("has a codec encoder already", again.stderr)
+        self.assertFalse((self.d / "undo2").exists())
+        for name in ("codec_encoder", "teacher"):
+            r = tool("--into", later, "--undo-dir", self.d / "undo" / name, "--roll-back")
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(later.read_bytes(), (self.d / "out.basalt").read_bytes())
 
     def test_attention(self):
         v, a = self.fx.v, "layers.3.attention."

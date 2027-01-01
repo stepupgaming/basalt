@@ -11,6 +11,7 @@
 #include "models/zonos3/text/chunks.hpp"
 #include "models/zonos3/text/prompt.hpp"
 #include "models/zonos3/text/sampler.hpp"
+#include "models/zonos3/text/spoken.hpp"
 #include "models/zonos3/text/tags.hpp"
 #include "models/zonos3/text/tokenizer.hpp"
 #include "program/grammar/json_value.hpp"
@@ -188,16 +189,36 @@ void check_text(const JsonValue& cases) {
     for (const JsonValue& c : at(cases, "chunk_max_frames").items)
         expect(chunk_max_frames(c.items[0].s) == c.items[1].as_int(), "chunk_max_frames");
 
-    expect(collapse_line_breaks("a\n\nb  c\t d") == "a b  c d", "line breaks");
-    expect(collapse_line_breaks("x \x1c y") == "x y", "U+001C");
-    expect(collapse_line_breaks("\n a \n") == " a ", "line breaks at the ends");
-    expect(language_code("en") == "en_us" && language_code("zh") == "cmn" && language_code("ko") == "ko", "language codes");
-    expect(rejected([] { language_code("xx"); }), "an unknown language");
+    expect(mark_special_surfaces("[speaker:2] a [pause:0.5s]b [laughs]", U'<', U'>') == "<[speaker:2]> a <[pause:0.5s]>b [laughs]", "marks");
+    expect(mark_special_surfaces("no tags", U'<', U'>') == "no tags" && mark_special_surfaces("", U'<', U'>').empty(), "no marks");
     for (const char* bad : {"\xC3", "a\xFF", "\xED\xA0\x80", "\xC0\x80", "\xF4\x90\x80\x80", "\xE2\x82"})
         expect(rejected([&] { normalize_tags(bad); }), "broken UTF-8");
     expect(normalize_tags("<sp\u212A:1>x") == "x", "the Kelvin sign is a k to a caseless match");
     expect(normalize_tags("[laughs] [door slams]") == "[laughs] [door slams]", "a bracket tag stays as typed");
     expect(normalize_tags("a\xEF\xBF\xBD" "b") == "ab", "U+FFFD is a character to drop, not broken UTF-8");
+}
+
+void check_speller() {
+    expect(!speller("") && !speller(" Auto "), "no language, no speller");
+    expect(rejected([] { speller("xx"); }), "an unknown language");
+    Speller english;
+    try {
+        english = speller("English");
+    } catch (const std::invalid_argument& e) {
+        std::printf("the speller was not tested: %s\n", e.what());
+        return;
+    }
+    const auto says = [](const char* language, const std::string& text, const std::string& want) {
+        const std::string got = speller(language)(text);
+        expect(got == want, std::string(language) + " \"" + text + "\": " + got);
+    };
+    says("en", "It costs $5.32.", "It costs five dollars thirty two cents.");
+    says("en_US", "[speaker:1] It costs $5. [pause:0.5s] Bye, Dr. Smith! [backchannel:speaker:2] Yes.",
+         "[speaker:1] It costs five dollars. [pause:0.5s] Bye, doctor Smith! [backchannel:speaker:2] Yes.");
+    expect(english("").empty(), "nothing to spell");
+    for (const char* name : {"German", "pt-BR", "zh_CN", "Norwegian Bokm\u00E5l", "ja"})
+        expect(!rejected([&] { speller(name)("12"); }), name);
+    expect(speller("German")("12") == speller("de")("12") && speller("de")("12") != english("12"), "a language by its name");
 }
 
 using Pieces = std::vector<std::string>;
@@ -368,6 +389,7 @@ int main(int argc, char** argv) {
         TextTokenizer tokenizer;
         if (!tokenizer.load(at(cases, "tokenizer_json").s, err)) throw std::runtime_error(err);
         check_text(cases);
+        check_speller();
         check_chunks();
         check_split_rule();
         check_rows(cases);

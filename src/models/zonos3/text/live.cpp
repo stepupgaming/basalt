@@ -65,12 +65,16 @@ Mode LiveSpeech::mode() {
     if (done_) return Mode::Done;
     if (span_) return Mode::Audio;
     if (follower_) return Mode::Wait;
-    const auto chunk = take_chunk();
+    std::optional<Chunk> chunk = take_chunk();
     if (!chunk) {
         if (!ended_) return Mode::Wait;
         done_ = true;
         pending.clear();
         return Mode::Done;
+    }
+    if (options_.prepare) {
+        chunk->text = options_.prepare(chunk->text);
+        if (!chunk->ahead.empty()) chunk->ahead = options_.prepare(chunk->ahead);
     }
     const int frames = chunk_max_frames(chunk->text);
     start_chunk(*chunk, ended_, frames);
