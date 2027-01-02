@@ -214,6 +214,18 @@ class TestSpeech(unittest.TestCase):
         self.assertEqual(events[-1], {"type": "speech.audio.done", "finish_reason": "stop",
                                       "usage": {"input_tokens": 0, "output_tokens": 2, "total_tokens": 2}})
 
+    def test_a_sound_says_how_long_it_is(self):
+        def made(**body):
+            out = requests.generation({"prompt": " Rain ", **body})
+            return out["text"], out["max_frames"]
+        self.assertEqual(made(), ("Rain", 450))
+        self.assertEqual(made(seconds=4), ("Rain\nDuration: 4 s.", 105))
+        self.assertEqual(made(seconds=2.5, max_seconds=3), ("Rain\nDuration: 2.5 s.", 45))
+        self.assertEqual(made(seconds=60), ("Rain", 900))           # longer than it learned: cut there
+        self.assertEqual(made(prompt="", seconds=5), ("", 75))
+        for wrong in (0, True, "4", 601):
+            self.assertRaises(ValueError, requests.generation, {"prompt": "Rain", "seconds": wrong})
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "no ffmpeg")
     def test_other_formats_go_out_and_come_in(self):
         for form in ("mp3", "opus", "aac", "flac"):

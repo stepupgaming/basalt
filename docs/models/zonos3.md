@@ -62,7 +62,7 @@ for a WebSocket's utterance that is still being typed. A client that hangs up en
 | Route | |
 | --- | --- |
 | `POST /v1/audio/speech` | text to speech |
-| `POST /v1/audio/generations` | a sound from a description (`prompt`, `max_seconds`) |
+| `POST /v1/audio/generations` | a sound from a description (`prompt`, `seconds`) |
 | `POST /v1/audio/continuations` | a sound file carried on in its own sound |
 | `POST /v1/audio/transcriptions` | what is said in a sound file |
 | `POST /v1/audio/translations` | the same in another `language` (default English) |
@@ -96,6 +96,19 @@ curl http://127.0.0.1:8080/v1/audio/speech -H "Content-Type: application/json" \
 | `stream`, `stream_format` | `stream: true` sends the sound as it is made (always so for `pcm`); `stream_format: "sse"` sends it as events, in base64 |
 | `seed`, `temperature`, `top_k`, `top_p`, `repetition_penalty` | sampling. `top_p` is 0.5 by default, as in Zyphra's server |
 | `max_frames` or `max_seconds`, `chunk_size`, `language`, `pauses` | the longest chunk in frames (15 a second) or seconds, the characters a chunk holds (2500; 1000 with a `*_cfg` over 1 and for Chinese, Japanese and Korean), the text's language (its numbers and dates are then spelled out, see above), `true` to let the model place pauses |
+
+### Sounds
+
+```
+curl http://127.0.0.1:8080/v1/audio/generations -H "Content-Type: application/json" \
+  -d '{"prompt": "A large dog barking twice, then growling", "seconds": 6}' -o dog.wav
+```
+
+`prompt` describes the sound; an empty one leaves it to the model. `seconds` is the wanted length. Up to 30 it is told to the model,
+which learned from descriptions that state one, and the sound may then end a little earlier or later; above 30 it is only the limit.
+`max_frames` or `max_seconds` set that limit by themselves (30 seconds without any of them). The sampling, format and `stream` fields
+are as for speech. Zyphra's studio uses `temperature` 0.75 and `top_p` 0.69, and up to 1.0 and 0.9 for livelier sounds. Leave
+`repetition_penalty` alone: at 1 the sounds go on too long and a quarter of them were close to silent.
 
 ### Going on from a recording
 
@@ -172,4 +185,6 @@ On an RTX 5060 Ti (16 GB), with a quarter of the experts on the card:
 
 One card, one request at a time, 16,384 rows of context (text, voices and the chunk's own frames).
 
-Sounds from a description are hit and miss: of four tried, a cheering crowd came out clear, a piano roughly, rain and a dog did not.
+Sounds from a description depend on the sound. Zyphra trained for them but stopped before the end, and the codec has only ever learned
+speech. A sound classifier recognised the dog in all 9 takes of our last test and the laughter in all 9; rain, waves, gravel, a door
+and a café were rarely recognised, a piano sometimes. Other sampling settings did not change that.

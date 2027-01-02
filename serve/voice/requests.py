@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import math
 
 from serve.voice.audio import TYPES, decode
 from serve.voice.store import VOICE_MAX_S, VoiceStore
 
 FRAMES_S = 15                       # the model's frames a second
 GENERATE_S = 30                     # of sound made from a description or after a recording, unless the request says
+STATED_S = 30                       # the longest clip the model learned to make from a description
 SAMPLING = ("seed", "temperature", "top_k", "top_p", "repetition_penalty")
 GUIDANCE = ("reference_cfg", "instruction_cfg", "tag_cfg")
 VOICES = ("voice", "ref_audio", "ref_text", "references", "instructions")
@@ -17,7 +19,7 @@ SOUND_OUT = ("response_format", "stream", "stream_format", "sample_rate")
 LENGTH = ("max_frames", "max_new_tokens", "max_seconds")
 SPEECH = ("model", "input", "speed", "history", "language", "pauses", "chunk_size", *VOICES, *SAMPLING, *GUIDANCE, *SOUND_OUT, *LENGTH)
 LIVE = ("language", "pauses", "lookahead", "response_format", "sample_rate", *VOICES, *SAMPLING, *GUIDANCE, *LENGTH)
-GENERATION = ("model", "prompt", *SAMPLING, *SOUND_OUT, *LENGTH)
+GENERATION = ("model", "prompt", "seconds", *SAMPLING, *SOUND_OUT, *LENGTH)
 CONTINUATION = ("model", *SAMPLING, *SOUND_OUT, *LENGTH)
 CHAT = ("model", "messages", "task", "modalities", "max_tokens", "max_completion_tokens", "max_new_tokens", "stream", "stream_options",
         "logprobs", "top_logprobs", "user", "metadata", "store", *SAMPLING)
@@ -175,11 +177,17 @@ def live(body, store: VoiceStore | None = None) -> tuple[dict, bytes]:
 
 
 def generation(body) -> dict:
-    """POST /v1/audio/generations."""
+    """POST /v1/audio/generations. An empty prompt makes sound of the model's own choosing."""
     body = check(body, GENERATION)
-    if not text(body.get("prompt"), "prompt").strip():
-        raise ValueError("prompt is empty")
-    return {"task": "generate", "text": body["prompt"], **{k: body[k] for k in SAMPLING if k in body}, **_frames(body, GENERATE_S)}
+    prompt, most, seconds = text(body.get("prompt"), "prompt").strip(), GENERATE_S, body.get("seconds")
+    if seconds is not None:
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0.1 <= seconds <= 600:
+            raise ValueError("seconds must be from 0.1 to 600")
+        most = seconds
+        if prompt and seconds <= STATED_S:
+            # The descriptions it learned from say how long their clip is. The room over it lets the sound end by itself.
+            prompt, most = f"{prompt}\nDuration: {round(seconds, 1):g} s.", math.ceil(seconds * 1.25) + 2
+    return {"task": "generate", "text": prompt, **{k: body[k] for k in SAMPLING if k in body}, **_frames(body, most)}
 
 
 def continuation(fields: dict, data: bytes) -> tuple[dict, bytes]:
